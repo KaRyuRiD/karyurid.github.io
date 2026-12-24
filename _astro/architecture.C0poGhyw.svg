@@ -1,0 +1,274 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" role="img" aria-label="멀티플레이어 게임 백엔드 전체 아키텍처 다이어그램">
+  <defs>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .zone-title { font: 700 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .zone-sub { font: 500 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .box-title { font: 700 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .box-sub { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .badge-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e293b; }
+      .edge-label { font: 600 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .note-text { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1278" height="858" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">멀티플레이어 게임 백엔드 전체 아키텍처</text>
+  <text x="36" y="64" class="subtitle">AWS VPC 기반 네트워크 격리 · 실시간 Pub/Sub · 자체 DDS 오토스케일링 · 외부 퍼블리셔 플랫폼 분리 연동 (익명화 구성도)</text>
+
+  <!-- Left Rail: CI/CD & IaC -->
+  <rect x="28" y="92" width="132" height="296" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="94" y="116" text-anchor="middle" class="zone-title">CI/CD &amp; IaC</text>
+
+  <rect x="44" y="136" width="100" height="58" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="94" y="162" text-anchor="middle" class="box-title">Jenkins</text>
+  <text x="94" y="180" text-anchor="middle" class="box-sub">빌드 · 배포 파이프라인</text>
+
+  <rect x="44" y="212" width="100" height="58" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="94" y="238" text-anchor="middle" class="box-title">GitLab</text>
+  <text x="94" y="256" text-anchor="middle" class="box-sub">소스 형상 관리</text>
+
+  <rect x="44" y="288" width="100" height="58" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="94" y="314" text-anchor="middle" class="box-title">Terraform</text>
+  <text x="94" y="332" text-anchor="middle" class="box-sub">인프라 코드 관리</text>
+
+  <!-- Arrow from CI/CD to AWS Cloud -->
+  <line x1="160" y1="240" x2="188" y2="240" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-slate)"/>
+
+  <!-- AWS Cloud / VPC Container -->
+  <rect x="190" y="92" width="700" height="696" rx="14" fill="#ffffff" stroke="#64748b" stroke-width="1.8"/>
+  <rect x="204" y="102" width="118" height="22" rx="6" fill="#0f172a"/>
+  <text x="263" y="117" text-anchor="middle" font-family="'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif" font-size="11" font-weight="700" fill="#ffffff">AWS Cloud · VPC</text>
+
+  <!-- Private Subnet Container -->
+  <rect x="208" y="134" width="664" height="446" rx="12" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="224" y="156" class="zone-title" fill="#1e3a8a">Private Subnet (코어 백엔드 · 운영 · 스케일링 클러스터)</text>
+
+  <!-- Row 1: Pub/Sub, Frontend, Admin -->
+  <rect x="228" y="176" width="166" height="68" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="311" y="203" text-anchor="middle" class="box-title">Pub/Sub</text>
+  <text x="311" y="221" text-anchor="middle" class="box-sub">세션 할당 · 상태 이벤트</text>
+  <text x="311" y="235" text-anchor="middle" class="box-sub">실시간 팬아웃 브로커</text>
+
+  <rect x="442" y="176" width="184" height="68" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="534" y="203" text-anchor="middle" class="box-title">Frontend</text>
+  <text x="534" y="221" text-anchor="middle" class="box-sub">클라이언트 접점 게이트웨이</text>
+  <text x="534" y="235" text-anchor="middle" class="box-sub">실시간 푸시 구독 · 라우팅</text>
+
+  <rect x="668" y="176" width="184" height="68" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="760" y="203" text-anchor="middle" class="box-title">Admin</text>
+  <text x="760" y="221" text-anchor="middle" class="box-sub">운영 대시보드 · GM 어드민</text>
+  <text x="760" y="235" text-anchor="middle" class="box-sub">오토스케일 조회 · 수동 제어</text>
+
+  <!-- Row 2: MatchMaking, Backend, dds-autoscaler -->
+  <rect x="228" y="294" width="166" height="78" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="311" y="321" text-anchor="middle" class="box-title">MatchMaking</text>
+  <text x="311" y="339" text-anchor="middle" class="box-sub">대기열(Queue) 등록 · 폴링</text>
+  <text x="311" y="355" text-anchor="middle" class="box-sub">매칭 완료 이벤트 발행</text>
+
+  <rect x="442" y="294" width="184" height="78" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.7"/>
+  <text x="534" y="321" text-anchor="middle" class="box-title">Backend</text>
+  <text x="534" y="339" text-anchor="middle" class="box-sub">핵심 게임 로직 · 재화 · 전적</text>
+  <text x="534" y="355" text-anchor="middle" class="box-sub">API 중계 · DDS 상태 조회</text>
+
+  <rect x="668" y="294" width="184" height="78" rx="10" fill="#dcfce7" stroke="#059669" stroke-width="1.7"/>
+  <text x="760" y="321" text-anchor="middle" class="box-title">dds-autoscaler</text>
+  <text x="760" y="339" text-anchor="middle" class="box-sub">자체 DDS 오토스케일러</text>
+  <text x="760" y="355" text-anchor="middle" class="box-sub">할당 풀 관리 · 스케일링 제어</text>
+
+  <!-- Row 3: Scheduler, dds-manager -->
+  <rect x="228" y="408" width="166" height="62" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
+  <text x="311" y="434" text-anchor="middle" class="box-title">Scheduler</text>
+  <text x="311" y="452" text-anchor="middle" class="box-sub">일일 보상 · 큐 정리 트리거</text>
+
+  <rect x="668" y="408" width="184" height="62" rx="10" fill="#dcfce7" stroke="#059669" stroke-width="1.6"/>
+  <text x="760" y="432" text-anchor="middle" class="box-title">dds-manager</text>
+  <text x="760" y="450" text-anchor="middle" class="box-sub">internal-facing · 세션 매니저</text>
+
+  <!-- Global Connect Group -->
+  <rect x="228" y="492" width="624" height="74" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <text x="244" y="512" class="zone-sub" font-weight="700">global connect group (모든 Private 서비스와 공통 연결 · 개별 연결선 생략)</text>
+
+  <rect x="244" y="522" width="108" height="32" rx="7" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="298" y="542" text-anchor="middle" class="badge-text">Grafana</text>
+
+  <rect x="364" y="522" width="108" height="32" rx="7" fill="#fee2e2" stroke="#ef4444" stroke-width="1.2"/>
+  <text x="418" y="542" text-anchor="middle" class="badge-text">Prometheus</text>
+
+  <rect x="484" y="522" width="108" height="32" rx="7" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.2"/>
+  <text x="538" y="542" text-anchor="middle" class="badge-text">Redis</text>
+
+  <rect x="604" y="522" width="108" height="32" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="658" y="542" text-anchor="middle" class="badge-text">Karpenter</text>
+
+  <rect x="724" y="522" width="112" height="32" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.2"/>
+  <text x="780" y="542" text-anchor="middle" class="badge-text">StorageClass GP3</text>
+
+  <!-- Public Subnet Container (Multi-AZ) -->
+  <rect x="208" y="602" width="664" height="168" rx="12" fill="#ecfdf5" stroke="#34d399" stroke-width="1.5"/>
+  <text x="224" y="625" class="zone-title" fill="#065f46">Public Subnet — Multi-AZ (실시간 게임 세션 계층)</text>
+
+  <!-- AZ-a -->
+  <rect x="232" y="642" width="290" height="108" rx="10" fill="#ffffff" stroke="#10b981" stroke-width="1.4"/>
+  <text x="248" y="663" class="zone-sub" font-weight="700">AZ-a · Public Subnet</text>
+  <rect x="276" y="676" width="202" height="58" rx="9" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+  <text x="377" y="702" text-anchor="middle" class="box-title">Dedicated Server (DDS)</text>
+  <text x="377" y="720" text-anchor="middle" class="box-sub">1 프로세스 N 세션 · Stateful</text>
+
+  <!-- AZ-c -->
+  <rect x="556" y="642" width="290" height="108" rx="10" fill="#ffffff" stroke="#10b981" stroke-width="1.4"/>
+  <text x="572" y="663" class="zone-sub" font-weight="700">AZ-c · Public Subnet</text>
+  <rect x="600" y="676" width="202" height="58" rx="9" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+  <text x="701" y="702" text-anchor="middle" class="box-title">Dedicated Server (DDS)</text>
+  <text x="701" y="720" text-anchor="middle" class="box-sub">Spot + On-Demand 혼합</text>
+
+  <!-- Internal Arrows inside VPC -->
+  <!-- Pub/Sub <-> Frontend -->
+  <line x1="394" y1="210" x2="440" y2="210" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arrow-purple)"/>
+  <text x="417" y="201" text-anchor="middle" class="edge-label" fill="#6d28d9">push</text>
+
+  <!-- MatchMaking -> Pub/Sub -->
+  <line x1="311" y1="294" x2="311" y2="246" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arrow-purple)"/>
+  <text x="319" y="274" class="edge-label" fill="#6d28d9">세션 알림</text>
+
+  <!-- Frontend <-> Backend -->
+  <line x1="534" y1="244" x2="534" y2="292" stroke="#2563eb" stroke-width="1.7" marker-end="url(#arrow-blue)"/>
+  <text x="542" y="272" class="edge-label" fill="#1d4ed8">API 중계</text>
+
+  <!-- MatchMaking <-> Backend -->
+  <line x1="442" y1="333" x2="396" y2="333" stroke="#2563eb" stroke-width="1.5" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+  <text x="419" y="324" text-anchor="middle" class="edge-label">큐</text>
+
+  <!-- Admin -> Backend -->
+  <line x1="668" y1="224" x2="628" y2="306" stroke="#d97706" stroke-width="1.4" marker-end="url(#arrow-amber)"/>
+  <text x="636" y="256" text-anchor="end" class="edge-label" fill="#b45309">GM API</text>
+
+  <!-- Admin -> dds-autoscaler -->
+  <line x1="760" y1="244" x2="760" y2="292" stroke="#d97706" stroke-width="1.6" marker-end="url(#arrow-amber)"/>
+  <text x="768" y="272" class="edge-label" fill="#b45309">조회 · 수동 제어</text>
+
+  <!-- Backend -> dds-autoscaler -->
+  <line x1="626" y1="333" x2="666" y2="333" stroke="#059669" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>
+  <text x="646" y="324" text-anchor="middle" class="edge-label" fill="#047857">상태</text>
+
+  <!-- Scheduler -> Backend -->
+  <line x1="394" y1="432" x2="478" y2="374" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+  <text x="424" y="396" text-anchor="middle" class="edge-label">주기 트리거</text>
+
+  <!-- Scheduler -> dds-autoscaler -->
+  <line x1="394" y1="446" x2="666" y2="358" stroke="#475569" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arrow-slate)"/>
+  <text x="546" y="424" text-anchor="middle" class="edge-label">유휴 DS 정리 · 스케일링 트리거</text>
+
+  <!-- dds-autoscaler <-> dds-manager (HTTP) -->
+  <line x1="760" y1="372" x2="760" y2="406" stroke="#059669" stroke-width="1.7" marker-start="url(#arrow-emerald)" marker-end="url(#arrow-emerald)"/>
+  <text x="770" y="393" class="edge-label" fill="#047857">HTTP</text>
+
+  <!-- dds-manager <-> DDS (WebSocket Protobuf) -->
+  <path d="M 760 470 L 760 588 L 701 588 L 701 674" fill="none" stroke="#059669" stroke-width="1.8" marker-start="url(#arrow-emerald)" marker-end="url(#arrow-emerald)"/>
+  <rect x="630" y="576" width="154" height="19" rx="5" fill="#ecfdf5" stroke="#34d399" stroke-width="1"/>
+  <text x="707" y="589" text-anchor="middle" class="edge-label" fill="#065f46">WebSocket (Protobuf) · Ping</text>
+
+  <!-- DDS -> Backend (매치 결과·전적 동기화) -->
+  <path d="M 377 676 L 377 588 L 534 588 L 534 374" fill="none" stroke="#2563eb" stroke-width="1.7" stroke-dasharray="6 3" marker-end="url(#arrow-blue)"/>
+  <rect x="356" y="576" width="160" height="19" rx="5" fill="#eff6ff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="436" y="589" text-anchor="middle" class="edge-label" fill="#1e40af">매치 결과 · 전적 동기화</text>
+
+  <!-- Right Rail: External / Managed Services -->
+  <!-- Client & Operator Ingress -->
+  <rect x="932" y="102" width="318" height="114" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="950" y="124" class="zone-title">외부 인그레스</text>
+  <rect x="952" y="138" width="130" height="58" rx="9" fill="#ffffff" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="1017" y="164" text-anchor="middle" class="box-title">게임 클라이언트</text>
+  <text x="1017" y="182" text-anchor="middle" class="box-sub">HTTPS · WSS 요청</text>
+  <rect x="1100" y="138" width="130" height="58" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.4"/>
+  <text x="1165" y="164" text-anchor="middle" class="box-title">운영자</text>
+  <text x="1165" y="182" text-anchor="middle" class="box-sub">어드민 대시보드 접속</text>
+
+  <!-- Arrows from ingress -->
+  <path d="M 952 167 L 898 167 L 898 198 L 628 198" fill="none" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arrow-blue)"/>
+  <path d="M 1100 184 L 1090 184 L 1090 218 L 854 218" fill="none" stroke="#d97706" stroke-width="1.4" marker-end="url(#arrow-amber)"/>
+
+  <!-- External Publisher Platform -->
+  <rect x="932" y="242" width="318" height="122" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.5"/>
+  <text x="950" y="264" class="zone-title" fill="#9a3412">외부 퍼블리셔 플랫폼</text>
+  <rect x="952" y="280" width="130" height="64" rx="9" fill="#ffffff" stroke="#ea580c" stroke-width="1.4"/>
+  <text x="1017" y="308" text-anchor="middle" class="box-title">플랫폼 연동 API</text>
+  <text x="1017" y="326" text-anchor="middle" class="box-sub">인증 · 매칭 · 상점</text>
+  <rect x="1100" y="280" width="130" height="64" rx="9" fill="#ffffff" stroke="#ea580c" stroke-width="1.4"/>
+  <text x="1165" y="308" text-anchor="middle" class="box-title">로그 수집 시스템</text>
+  <text x="1165" y="326" text-anchor="middle" class="box-sub">지표 · 게임 로그</text>
+
+  <line x1="890" y1="312" x2="950" y2="312" stroke="#ea580c" stroke-width="1.6" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+
+  <!-- AWS Managed Services -->
+  <rect x="932" y="390" width="318" height="132" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="950" y="412" class="zone-title">AWS Managed Services</text>
+  <rect x="952" y="428" width="84" height="72" rx="9" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+  <text x="994" y="460" text-anchor="middle" class="box-title">ECR</text>
+  <text x="994" y="478" text-anchor="middle" class="box-sub">컨테이너</text>
+  <rect x="1049" y="428" width="86" height="72" rx="9" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+  <text x="1092" y="460" text-anchor="middle" class="box-title">CloudFront</text>
+  <text x="1092" y="478" text-anchor="middle" class="box-sub">CDN</text>
+  <rect x="1148" y="428" width="82" height="72" rx="9" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+  <text x="1189" y="460" text-anchor="middle" class="box-title">S3</text>
+  <text x="1189" y="478" text-anchor="middle" class="box-sub">패키지 · 로그</text>
+
+  <line x1="890" y1="454" x2="930" y2="454" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+
+  <!-- Event, Data & Ops Automation -->
+  <rect x="932" y="546" width="318" height="242" rx="12" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="950" y="568" class="zone-title">이벤트 · 데이터 · 자동 스케일링</text>
+
+  <rect x="952" y="582" width="130" height="48" rx="9" fill="#fce7f3" stroke="#db2777" stroke-width="1.4"/>
+  <text x="1017" y="605" text-anchor="middle" class="box-title">EventBridge</text>
+  <text x="1017" y="621" text-anchor="middle" class="box-sub">Spot 이벤트 감지</text>
+
+  <rect x="1100" y="582" width="130" height="48" rx="9" fill="#fce7f3" stroke="#db2777" stroke-width="1.4"/>
+  <text x="1165" y="605" text-anchor="middle" class="box-title">SQS</text>
+  <text x="1165" y="621" text-anchor="middle" class="box-sub">클러스터별 큐</text>
+
+  <line x1="1082" y1="606" x2="1098" y2="606" stroke="#db2777" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+  <line x1="952" y1="606" x2="890" y2="352" stroke="#db2777" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow-slate)"/>
+
+  <rect x="952" y="646" width="130" height="52" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+  <text x="1017" y="670" text-anchor="middle" class="box-title">MongoDB Atlas</text>
+  <text x="1017" y="688" text-anchor="middle" class="box-sub">메인 DB · 메타데이터</text>
+
+  <rect x="1100" y="646" width="130" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.4"/>
+  <text x="1165" y="670" text-anchor="middle" class="box-title">ELK Stack</text>
+  <text x="1165" y="688" text-anchor="middle" class="box-sub">통합 로그 검색</text>
+
+  <rect x="952" y="716" width="120" height="52" rx="9" fill="#ffedd5" stroke="#ea580c" stroke-width="1.4"/>
+  <text x="1012" y="739" text-anchor="middle" class="box-title">AWS Lambda</text>
+  <text x="1012" y="757" text-anchor="middle" class="box-sub">Session Alert</text>
+
+  <rect x="1110" y="716" width="120" height="52" rx="9" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
+  <text x="1170" y="739" text-anchor="middle" class="box-title">Jenkins</text>
+  <text x="1170" y="757" text-anchor="middle" class="box-sub">인스턴스 스케일 실행</text>
+
+  <line x1="1072" y1="742" x2="1108" y2="742" stroke="#ea580c" stroke-width="1.6" marker-end="url(#arrow-amber)"/>
+  <text x="1090" y="734" text-anchor="middle" class="edge-label" fill="#c2410c">Scale</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="824" class="note-text">※ Private Subnet 내 global connect group(Grafana · Prometheus · Redis · Karpenter · StorageClass GP3)은 모든 서버가 공통으로 연결해 사용하므로 개별 연결선을 생략함.</text>
+</svg>

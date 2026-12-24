@@ -1,0 +1,2396 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>KaRyuRiD</title><description>배우고 생각하고 좋아하는 것들을 기록하는 공간</description><link>https://karyurid.github.io/</link><language>ko</language><item><title>동시성 실전 트러블슈팅 — HTTP 409 의미 충돌, Lease 연장 분리, PostgreSQL 40P01 데드락</title><link>https://karyurid.github.io/posts/concurrency-bug-409-conflict-and-postgres-deadlock/</link><guid isPermaLink="true">https://karyurid.github.io/posts/concurrency-bug-409-conflict-and-postgres-deadlock/</guid><description>lease 상실과 버전 충돌이 모두 HTTP 409로 내려가 완료 결과를 유실했던 실전 버그를 Job→JobRun 락 순서 통일(40P01 데드락 방지), lease 부분 update 분리, 409 에러 코드 분리로 해결한 기록과 동시성 전략 총정리 치트시트.</description><pubDate>Thu, 24 Dec 2026 03:45:00 GMT</pubDate><content:encoded>&lt;p&gt;[[jpa-pessimistic-lock-and-first-level-cache-trap/index|1편(비관적 락)]], [[jpa-optimistic-lock-version-and-bulk-sql/index|2편(낙관적 락)]], [[jpa-partial-update-lost-update-and-modifying/index|3편(부분 update)]]에서 도구 세 가지를 따로 뜯어봤는데. 진짜 골치 아픈 버그는 이 도구들이 &lt;strong&gt;서로 엇갈리며 겹칠 때&lt;/strong&gt; 터지더라.&lt;/p&gt;
+&lt;p&gt;실제로 겪었던 버그 시나리오 하나를 그대로 풀어봄.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;서버는 &lt;strong&gt;lease를 잃었을 때&lt;/strong&gt;도 HTTP &lt;code&gt;409&lt;/code&gt;, &lt;strong&gt;낙관적 락(&lt;code&gt;@Version&lt;/code&gt;)이 충돌했을 때&lt;/strong&gt;도 HTTP &lt;code&gt;409&lt;/code&gt;를 내려줬음.&lt;/li&gt;
+&lt;li&gt;워커 클라이언트는 &quot;HTTP &lt;code&gt;409&lt;/code&gt;면 내가 lease를 잃은 거구나&quot;라고 판단하고 완료 보고를 포기해 버림.&lt;/li&gt;
+&lt;li&gt;그런데 작업 완료 처리 도중 사용자가 우선순위를 살짝 고치기만 해도. 버전 충돌로 &lt;code&gt;409&lt;/code&gt;가 튀면서 &lt;strong&gt;이미 다 끝난 작업의 결과가 통째로 버려지고, 나중에 lease 만료로 회수돼서 다시 실행되는 사고&lt;/strong&gt;가 남..&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;이걸 고치려면 아래 &lt;strong&gt;3가지를 세트로&lt;/strong&gt; 손봐야 했음.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./lock-order-deadlock-and-409.svg&quot; alt=&quot;PostgreSQL 40P01 데드락 방지 및 HTTP 409 에러 코드 분리 도식&quot; /&gt;&lt;/p&gt;
+&lt;h2&gt;1. 수정 1 — 완료 처리에서 &lt;code&gt;job&lt;/code&gt; 행도 먼저 잠그고, 락 순서 통일&lt;/h2&gt;
+&lt;p&gt;예전엔 완료 처리에서 &lt;code&gt;job_run&lt;/code&gt; 행만 잠그고 &lt;code&gt;job&lt;/code&gt;은 일반 조회(&lt;code&gt;findById&lt;/code&gt;)로 읽어 왔음.
+그러다 보니 완료 처리가 커밋하기 직전에 사용자 수정이 &lt;code&gt;job.priority&lt;/code&gt;를 고치면서 &lt;code&gt;version&lt;/code&gt;이 올라가 버리고. 정작 &lt;strong&gt;완료 보고 쪽이 &lt;code&gt;CONCURRENT_MODIFICATION&lt;/code&gt;으로 깨져 버림.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;그래서 완료 처리 시작 전에 &lt;code&gt;job&lt;/code&gt;과 &lt;code&gt;job_run&lt;/code&gt;을 &lt;strong&gt;둘 다&lt;/strong&gt; &lt;code&gt;FOR UPDATE&lt;/code&gt;로 잠그도록 바꿈. (당연히 [[jpa-pessimistic-lock-and-first-level-cache-trap/index|1편]]처럼 &lt;code&gt;job_id&lt;/code&gt;는 JDBC로 먼저 뽑아 1차 캐시를 안 건드림.)&lt;/p&gt;
+&lt;p&gt;여기서 반드시 같이 지켜야 하는 게 &lt;strong&gt;락 순서&lt;/strong&gt;임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;엇갈린 순서&lt;/strong&gt;: 완료 처리(&lt;code&gt;Job → JobRun&lt;/code&gt;) vs 만료 lease 회수 스케줄러(&lt;code&gt;JobRun → Job&lt;/code&gt;).
+양쪽이 첫 번째 락을 하나씩 쥔 채 서로의 두 번째 락을 기다리면 **순환 대기(Circular Wait)**에 빠짐. 그러면 PostgreSQL이 **&lt;code&gt;SQLState 40P01 (deadlock detected)&lt;/code&gt;**를 띄우고 한쪽 트랜잭션을 강제 롤백해 버림.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;통일된 순서&lt;/strong&gt;: 완료 처리도 &lt;code&gt;Job → JobRun&lt;/code&gt;, 회수 스케줄러도 &lt;strong&gt;&lt;code&gt;Job → JobRun&lt;/code&gt;&lt;/strong&gt;.
+먼저 &lt;code&gt;job&lt;/code&gt; 락을 잡은 쪽이 끝날 때까지 뒤쪽이 얌전히 기다리므로 데드락이 &lt;strong&gt;0건&lt;/strong&gt;이 되고, 사용자 수정과의 버전 충돌도 함께 막아줌.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+복수 테이블에 &lt;code&gt;FOR UPDATE&lt;/code&gt;를 거는 코드가 두 군데 이상이라면. 주석이나 리포지토리 메서드 문서에 **전역 락 순서(예: 항상 &lt;code&gt;Job → JobRun&lt;/code&gt;)**를 박아두고 모든 경로가 같은 순서를 타게 강제하는 게 제일 확실하더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;2. 수정 2 — Lease 연장은 &lt;code&gt;@Modifying&lt;/code&gt; 부분 update로 분리&lt;/h2&gt;
+&lt;p&gt;완료 처리만 고쳤다고 끝나지 않음.
+워커의 heartbeat가 작업의 &lt;code&gt;lease_expires_at&lt;/code&gt;을 연장할 때 엔티티를 읽어 수정하면. &lt;strong&gt;연장될 때마다 &lt;code&gt;job.version&lt;/code&gt;이 계속 올라감.&lt;/strong&gt;
+그 결과 동시에 들어온 사용자 수정이 아무 이유 없이 &lt;code&gt;409 CONCURRENT_MODIFICATION&lt;/code&gt;으로 계속 실패하는 역효과가 생김.&lt;/p&gt;
+&lt;p&gt;그래서 [[jpa-partial-update-lost-update-and-modifying/index|3편]]의 &lt;code&gt;@Modifying&lt;/code&gt; 부분 update를 그대로 적용해서 &lt;code&gt;lease_expires_at&lt;/code&gt; 컬럼만 살짝 밀어줌.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;interface JobRepository : JpaRepository&amp;lt;Job, UUID&amp;gt; {
+    /**
+     * lease 연장은 이 컬럼만 바꾼다. 엔티티로 고치면 version이 올라
+     * 동시에 일어난 사용자 수정이나 완료 보고가 버전 충돌로 실패한다.
+     * 반환값이 0이면 이 실행이 더 이상 작업을 소유하지 않는다(LEASE_LOST).
+     */
+    @Modifying
+    @Query(
+        &quot;update Job j set j.leaseExpiresAt = :until &quot; +
+            &quot;where j.id = :id and j.currentRunId = :runId and j.status = :status&quot;,
+    )
+    fun extendLease(
+        id: UUID,
+        runId: UUID,
+        until: Instant,
+        status: JobStatus = JobStatus.IN_PROGRESS,
+    ): Int
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;장점이 두 가지임.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;version&lt;/code&gt;이 그대로 유지되니까 heartbeat가 수시로 돌아도 사용자 수정과 충돌이 안 남.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;WHERE currentRunId = :runId AND status = &apos;IN_PROGRESS&apos;&lt;/code&gt; 조건 덕분에 반환값이 &lt;code&gt;0&lt;/code&gt;이면 곧바로 **&lt;code&gt;LEASE_LOST&lt;/code&gt;**를 판별할 수 있음.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;strong&gt;작은 보너스 디테일&lt;/strong&gt;: 작업(&lt;code&gt;Job&lt;/code&gt;)과 실행(&lt;code&gt;JobRun&lt;/code&gt;)을 처음 만들 때 &lt;code&gt;job&lt;/code&gt;을 먼저 &lt;code&gt;saveAndFlush&lt;/code&gt;한 뒤 나중에 &lt;code&gt;job.currentRunId = run.id&lt;/code&gt;를 대입하면. 커밋 시점 dirty checking &lt;code&gt;UPDATE&lt;/code&gt;가 한 번 더 나가면서 생성 직후부터 &lt;code&gt;version&lt;/code&gt;이 &lt;code&gt;1&lt;/code&gt;이 됨. &lt;code&gt;jobRunId = UUID.randomUUID()&lt;/code&gt;를 먼저 만들어 &lt;code&gt;INSERT&lt;/code&gt;할 때 같이 넣어두면 불필요한 &lt;code&gt;UPDATE&lt;/code&gt; 없이 &lt;code&gt;version = 0&lt;/code&gt;으로 깔끔하게 시작함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. 수정 3 — HTTP &lt;code&gt;409&lt;/code&gt; 응답 본문의 &lt;code&gt;code&lt;/code&gt; 분리&lt;/h2&gt;
+&lt;p&gt;HTTP 상태 코드 하나가 두 가지 뜻을 가지면 받는 쪽이 무조건 한 번은 오판하게 되더라.
+서버는 둘 다 &lt;code&gt;409 Conflict&lt;/code&gt;로 주되 응답 JSON의 &lt;code&gt;code&lt;/code&gt;를 명확히 갈라둠.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;// 1. 소유권 상실 -&amp;gt; 워커는 즉시 프로세스 중단 및 완료 보고 포기
+{ &quot;code&quot;: &quot;LEASE_LOST&quot;, &quot;message&quot;: &quot;이 실행은 더 이상 작업을 소유하지 않습니다. 실행을 중단하세요.&quot; }
+
+// 2. 일시적 낙관적 락 경합 -&amp;gt; 결과를 버리지 말고 잠시 뒤 재시도 가능
+{ &quot;code&quot;: &quot;CONCURRENT_MODIFICATION&quot;, &quot;message&quot;: &quot;다른 요청이 먼저 변경했습니다. 다시 조회 후 시도하세요.&quot; }
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;그리고 워커 클라이언트는 상태 코드 &lt;code&gt;409&lt;/code&gt;만 보지 않고 &lt;strong&gt;&lt;code&gt;errorCode == &quot;LEASE_LOST&quot;&lt;/code&gt;일 때만 포기&lt;/strong&gt;하도록 수정함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;switch {
+case resp.StatusCode == http.StatusConflict &amp;amp;&amp;amp; errorCode(data) == &quot;LEASE_LOST&quot;:
+    return resp.StatusCode, ErrLeaseLost
+case resp.StatusCode == http.StatusUnauthorized:
+    return resp.StatusCode, ErrUnauthorized
+case resp.StatusCode &amp;gt;= 300:
+    // CONCURRENT_MODIFICATION 등 일시 경합은 재시도 가능한 오류로 반환
+    return resp.StatusCode, fmt.Errorf(&quot;%s: HTTP %d: %s&quot;, path, resp.StatusCode, strings.TrimSpace(string(data)))
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;이 세 가지(작업 행 선락 + &lt;code&gt;Job → JobRun&lt;/code&gt; 순서 통일 / lease 부분 update / &lt;code&gt;409&lt;/code&gt; 코드 분리)가 같이 들어가니까. 완료 도중 사용자 수정이 겹쳐도 끝난 작업 결과가 버려지거나 데드락으로 튕기는 일이 싹 사라짐.&lt;/p&gt;
+&lt;h2&gt;4. 시리즈 총정리: 상황별 동시성 전략 치트시트&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;하고 싶은 일&lt;/th&gt;
+&lt;th&gt;권장 전략&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;재전송 가능한 완료 보고를 1회만 처리하고 정상 응답 반환&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;lockJobAndRun&lt;/code&gt;(선락 후조회) + 상태 판정 + DB &lt;code&gt;UNIQUE&lt;/code&gt; 2차 방어&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;중복 로그 청크를 조용히 무시하며 적재&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;UNIQUE (job_run_id, seq)&lt;/code&gt; + &lt;code&gt;INSERT ... ON CONFLICT DO NOTHING&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;충돌이 드문 사용자 수정·우선순위 변경 보호&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@Version&lt;/code&gt; 낙관적 락 + &lt;code&gt;409 CONCURRENT_MODIFICATION&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;JPA 밖 JDBC/Bulk SQL로 &lt;code&gt;@Version&lt;/code&gt; 테이블 갱신&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;SET ..., version = version + 1&lt;/code&gt; 명시&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;잦은 heartbeat·lease 연장이 다른 수정과 충돌·덮어쓰는 문제 방지&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@Modifying&lt;/code&gt; 부분 update (버전 미증가)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@Modifying&lt;/code&gt; 직후 같은 트랜잭션에서 변경 결과 재조회&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;clearAutomatically = true, flushAutomatically = true&lt;/code&gt; 또는 &lt;code&gt;refresh&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;두 테이블을 동시에 잠그는 복수 트랜잭션(완료 vs 회수)&lt;/td&gt;
+&lt;td&gt;모든 경로에서 &lt;code&gt;Job → JobRun&lt;/code&gt; 단일 락 순서 강제 (&lt;code&gt;40P01&lt;/code&gt; 방지)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;같은 HTTP &lt;code&gt;409&lt;/code&gt;가 두 가지 의미를 가질 때&lt;/td&gt;
+&lt;td&gt;응답 본문 &lt;code&gt;code&lt;/code&gt; 분리 (&lt;code&gt;LEASE_LOST&lt;/code&gt; vs &lt;code&gt;CONCURRENT_MODIFICATION&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;hr /&gt;
+&lt;p&gt;4편으로 잘게 쪼개서 적어두니 나중에 동시성 이슈 터졌을 때 필요한 편만 쏙 뽑아보기 딱 좋을 거 같아. ㅎ (대규모 트래픽 결제 쪽 분산 락·보상 트랜잭션 경험도 궁금하면 아래 글 이어서 보면 됨.)&lt;/p&gt;
+&lt;h2&gt;이어지는 글&lt;/h2&gt;
+&lt;p&gt;::post{slug=&quot;high-traffic-payment-consistency&quot;}&lt;/p&gt;
+</content:encoded></item><item><title>PostgreSQL READ COMMITTED의 Lost Update와 JPA @Modifying 부분 update 함정</title><link>https://karyurid.github.io/posts/jpa-partial-update-lost-update-and-modifying/</link><guid isPermaLink="true">https://karyurid.github.io/posts/jpa-partial-update-lost-update-and-modifying/</guid><description>기기 heartbeat와 토큰 로테이션 경합에서 Hibernate 기본 전체 컬럼 UPDATE가 새 토큰을 덮어써 401을 유발하는 Lost Update 원리, PostgreSQL READ COMMITTED의 한계, @Modifying 부분 update와 clearAutomatically 1차 캐시 불일치를 정리한 글.</description><pubDate>Thu, 24 Dec 2026 03:35:00 GMT</pubDate><content:encoded>&lt;p&gt;클라이언트 기기가 주기적으로 heartbeat를 보내서 &lt;code&gt;last_seen_at&lt;/code&gt;을 찍는데.
+딱 그 순간 토큰 로테이션이 돌면서 &lt;code&gt;token_hash&lt;/code&gt;를 새 값으로 갈아 끼우면 무슨 일이 생길까.?&lt;/p&gt;
+&lt;p&gt;겉으로 보면 서로 &lt;strong&gt;완전히 다른 컬럼&lt;/strong&gt;을 건드리는 거 같잖아.
+근데 JPA에서 무심코 &lt;code&gt;device.lastSeenAt = now&lt;/code&gt;로 짜두면. &lt;strong&gt;로테이션 직후부터 새 토큰이 &lt;code&gt;401 Unauthorized&lt;/code&gt;를 뱉으면서 먹통이 되는 사고&lt;/strong&gt;가 남. ㅋ&lt;/p&gt;
+&lt;h2&gt;1. 왜 PostgreSQL &lt;code&gt;READ COMMITTED&lt;/code&gt;가 이걸 못 막을까.?&lt;/h2&gt;
+&lt;p&gt;가끔 &quot;PostgreSQL 쓰니까 기본 격리 수준(&lt;code&gt;READ COMMITTED&lt;/code&gt;)이 동시 수정 알아서 막아주는 거 아님.?&quot; 싶을 때가 있는데. 아님.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;READ COMMITTED&lt;/code&gt;가 막아주는 건 **다른 트랜잭션이 아직 커밋하지 않은 값(Dirty Read)**뿐임.&lt;/li&gt;
+&lt;li&gt;이미 읽어 둔 행을 기반으로 계산한 뒤 나중에 &lt;code&gt;UPDATE&lt;/code&gt;하는 사이에 **다른 트랜잭션이 먼저 커밋해 버린 변경(Read-Modify-Write Lost Update)**은 막아주지 않음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;거기에 **Hibernate의 기본 동작(엔티티의 모든 컬럼을 &lt;code&gt;UPDATE&lt;/code&gt;)**이 겹치면 아래 그림처럼 터짐.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./partial-update-lost-update.svg&quot; alt=&quot;Heartbeat와 토큰 로테이션의 Lost Update 및 @Modifying 부분 update 비교&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;타임라인으로 보면 진짜 단순함.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;
+&lt;p&gt;Heartbeat 트랜잭션이 &lt;code&gt;Device&lt;/code&gt; 엔티티를 읽음 (&lt;code&gt;token_hash = &apos;old-token&apos;&lt;/code&gt;, &lt;code&gt;last_seen_at = t0&lt;/code&gt;).&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;그사이 토큰 로테이션 트랜잭션이 &lt;code&gt;FOR UPDATE&lt;/code&gt;로 락을 잡고 &lt;code&gt;token_hash = &apos;new-token&apos;&lt;/code&gt;으로 바꾼 뒤 &lt;strong&gt;커밋&lt;/strong&gt;함.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;이제 Heartbeat가 깨어나서 &lt;code&gt;device.lastSeenAt = t10&lt;/code&gt; &lt;strong&gt;딱 한 줄만&lt;/strong&gt; 바꾸고 커밋함.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Hibernate가 보낸 SQL은 이럼.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;UPDATE device
+   SET token_hash = &apos;old-token&apos;, -- 안 바꾼 컬럼인데 옛 값으로 덮어씀!
+       last_seen_at = t10,
+       ...
+ WHERE id = ?;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;방금 커밋된 &lt;code&gt;&apos;new-token&apos;&lt;/code&gt;이 흔적도 없이 &lt;code&gt;&apos;old-token&apos;&lt;/code&gt;으로 롤백돼 버림. (예외조차 안 남..)&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;2. 해법: &lt;code&gt;@Modifying&lt;/code&gt; JPQL로 바꿀 컬럼만 update&lt;/h2&gt;
+&lt;p&gt;해결책은 깔끔함. 엔티티를 통째로 읽어서 고치지 말고. **바꿀 컬럼 하나만 찍어서 &lt;code&gt;UPDATE&lt;/code&gt;**하면 서로 다른 컬럼을 만지는 두 요청이 애초에 부딪칠 일이 없음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;interface DeviceRepository : JpaRepository&amp;lt;Device, UUID&amp;gt; {
+    /**
+     * last_seen_at만 바꾼다. 엔티티를 읽어 고치면 전체 컬럼을 덮어써서
+     * 동시에 진행된 토큰 로테이션을 옛 token_hash로 되돌릴 수 있다.
+     */
+    @Modifying
+    @Query(&quot;update Device d set d.lastSeenAt = :now where d.id = :id&quot;)
+    fun touch(id: UUID, now: Instant): Int
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;다중 스레드로 heartbeat 20회랑 토큰 로테이션을 동시에 던져봐도. &lt;code&gt;last_seen_at&lt;/code&gt;만 갱신되니까 &lt;code&gt;token_hash&lt;/code&gt;는 &lt;code&gt;&apos;new-token&apos;&lt;/code&gt; 그대로 깔끔하게 보존됨.&lt;/p&gt;
+&lt;h3&gt;근데 &lt;code&gt;@Version&lt;/code&gt;이나 &lt;code&gt;@DynamicUpdate&lt;/code&gt; 쓰면 안 됨.?&lt;/h3&gt;
+&lt;p&gt;후보로 떠올릴 만한 대안들이랑 비교해 보면 이유가 바로 보임.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;방식&lt;/th&gt;
+&lt;th&gt;동작 원리&lt;/th&gt;
+&lt;th&gt;heartbeat 같은 잦은 갱신에서의 장단점&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;&lt;code&gt;@Modifying&lt;/code&gt; 부분 update&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;지정한 컬럼만 단일 SQL로 갱신&lt;/td&gt;
+&lt;td&gt;선조회 왕복 없음, 다른 컬럼과 충돌 0건, &lt;strong&gt;가장 적합&lt;/strong&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@Version&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;행 버전을 올려 충돌 시 &lt;code&gt;409&lt;/code&gt; 실패&lt;/td&gt;
+&lt;td&gt;잦은 heartbeat가 토큰 교체·수정과 부딪쳐 불필요한 &lt;code&gt;409&lt;/code&gt; 유발&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@DynamicUpdate&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;Hibernate가 dirty 컬럼만 추려 &lt;code&gt;UPDATE&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;변경 감지 때문에 엔티티 선조회가 필수라 왕복 1회 추가&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;결론적으로 &lt;code&gt;last_seen_at&lt;/code&gt;처럼 &quot;다른 필드에 영향 주지 않는 빈번한 단건 갱신&quot;은 &lt;code&gt;@Modifying&lt;/code&gt; 부분 update가 제일 싸고 안전함.&lt;/p&gt;
+&lt;h2&gt;3. 함정: &lt;code&gt;@Modifying&lt;/code&gt; 직후 같은 트랜잭션의 1차 캐시 불일치&lt;/h2&gt;
+&lt;p&gt;부분 update 쓸 때 하나 꼭 기억해 둬야 하는 게 있음.
+&lt;strong&gt;&lt;code&gt;@Modifying&lt;/code&gt; JPQL/벌크 쿼리는 JPA 영속성 컨텍스트(1차 캐시)를 우회해서 DB로 곧장 날아감.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;그래서 같은 트랜잭션 안에서 아래처럼 짜면 이상한 일이 벌어짐.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;val before = devices.findById(deviceId).orElseThrow().lastSeenAt // t0 (1차 캐시에 저장됨)
+devices.touch(deviceId, t60)                                     // DB는 t60으로 바뀜!
+val after = devices.findById(deviceId).orElseThrow().lastSeenAt  // ★ 여전히 t0 반환! ★
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;트랜잭션이 끝나고 새 트랜잭션에서 DB를 다시 읽어 보면 &lt;code&gt;t60&lt;/code&gt;이 멀쩡히 들어가 있음.
+근데 &lt;strong&gt;같은 트랜잭션 안&lt;/strong&gt;에서는 1차 캐시에 옛 객체가 남아 있으니까 계속 옛 값(&lt;code&gt;t0&lt;/code&gt;)을 보게 되더라.&lt;/p&gt;
+&lt;p&gt;같은 트랜잭션에서 갱신된 최신 값을 바로 다시 읽어야 한다면. &lt;code&gt;clearAutomatically = true&lt;/code&gt;와 &lt;code&gt;flushAutomatically = true&lt;/code&gt;를 함께 걸거나 &lt;code&gt;EntityManager.refresh()&lt;/code&gt;를 써야 함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Modifying(clearAutomatically = true, flushAutomatically = true)
+@Query(&quot;update Device d set d.lastSeenAt = :now where d.id = :id&quot;)
+fun touchAndClear(id: UUID, now: Instant): Int
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+&lt;strong&gt;&lt;code&gt;clearAutomatically = true&lt;/code&gt; 주의점&lt;/strong&gt;: 1차 캐시를 통째로 비우니까, 그 트랜잭션 안에서 아직 flush 안 된 &lt;strong&gt;다른 엔티티 변경분&lt;/strong&gt;이 있으면 날아가거나 전부 detached 상태가 돼 버림. 그래서 꼭 **&lt;code&gt;flushAutomatically = true&lt;/code&gt;**랑 세트로 쓰거나, 가능하면 &lt;code&gt;@Modifying&lt;/code&gt; 쿼리를 트랜잭션 마지막 단계에만 두는 게 안전하더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;hr /&gt;
+&lt;p&gt;지금까지 1~3편으로 &lt;strong&gt;비관적 락 / 낙관적 락 / 부분 update&lt;/strong&gt; 도구를 다 살펴봤음.
+마지막 4편에서는 이 세 가지가 실제로 한꺼번에 얽혀 터졌던 **실전 버그(HTTP &lt;code&gt;409&lt;/code&gt; 의미 충돌 + lease 연장 충돌 + PostgreSQL &lt;code&gt;40P01&lt;/code&gt; 데드락)**를 해부하고 시리즈 전체 치트시트로 마무리함. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>JPA 낙관적 락(@Version) 동작 원리와 Bulk·Native SQL 버전 누락 함정</title><link>https://karyurid.github.io/posts/jpa-optimistic-lock-version-and-bulk-sql/</link><guid isPermaLink="true">https://karyurid.github.io/posts/jpa-optimistic-lock-version-and-bulk-sql/</guid><description>충돌이 드문 수정 API에서 @Version 낙관적 락이 동작하는 원리, Kotlin + 사전 할당 UUID 조합의 주의점, 409 CONCURRENT_MODIFICATION 변환, 그리고 JDBC·Bulk SQL에서 version 증가를 빼먹었을 때 벌어지는 Lost Update를 정리한 글.</description><pubDate>Thu, 24 Dec 2026 03:25:00 GMT</pubDate><content:encoded>&lt;p&gt;앞선 [[jpa-pessimistic-lock-and-first-level-cache-trap/index|1편(비관적 락과 1차 캐시 함정)]]에서는 완료 보고처럼 충돌이 잦고 실패하면 안 되는 처리를 &lt;code&gt;FOR UPDATE&lt;/code&gt;로 직렬화했음.&lt;/p&gt;
+&lt;p&gt;근데 사용자 작업 수정이나 우선순위 변경, 승인 같은 API까지 죄다 행 락을 걸고 있을 순 없잖아. 충돌 자체가 드물고. 늦게 저장한 쪽이 실패하면 그냥 &quot;다시 조회 후 시도하세요&quot; 하면 되는 곳엔 &lt;strong&gt;&lt;code&gt;@Version&lt;/code&gt; 낙관적 락&lt;/strong&gt;이 훨씬 가볍고 잘 맞더라.&lt;/p&gt;
+&lt;h2&gt;1. &lt;code&gt;@Version&lt;/code&gt; 동작 원리와 &lt;code&gt;409 CONCURRENT_MODIFICATION&lt;/code&gt;&lt;/h2&gt;
+&lt;p&gt;엔티티에 &lt;code&gt;@Version&lt;/code&gt; 컬럼 하나만 추가해 두면. Hibernate가 알아서 &quot;내가 읽은 뒤로 바뀌지 않았는가&quot;를 &lt;code&gt;UPDATE&lt;/code&gt; 문 조건에 붙여줌.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Entity
+@Table(name = &quot;job&quot;)
+class Job(
+    @Id
+    val id: UUID = UUID.randomUUID(),
+    var title: String,
+    @Enumerated(EnumType.STRING)
+    var status: JobStatus = JobStatus.PENDING,
+    var priority: Int = 0,
+    var pauseReason: String? = null,
+    @Version
+    @Column(name = &quot;version&quot;, nullable = false)
+    var version: Long? = null,
+    val createdAt: Instant,
+    var updatedAt: Instant = createdAt,
+)
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;예를 들어 두 요청이 똑같이 &lt;code&gt;version = 0&lt;/code&gt; 스냅샷을 읽었다고 해보자.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;먼저 저장한 쪽:
+&lt;code&gt;UPDATE job SET priority = 5, version = 1 WHERE id = ? AND version = 0&lt;/code&gt; → &lt;strong&gt;1행 갱신 성공&lt;/strong&gt; (DB &lt;code&gt;version&lt;/code&gt;이 &lt;code&gt;1&lt;/code&gt;이 됨).&lt;/li&gt;
+&lt;li&gt;뒤늦게 저장한 쪽:
+&lt;code&gt;UPDATE job SET priority = 9, version = 1 WHERE id = ? AND version = 0&lt;/code&gt; → &lt;strong&gt;0행 갱신&lt;/strong&gt;.&lt;/li&gt;
+&lt;li&gt;Hibernate가 0행 갱신을 감지하고 &lt;code&gt;ObjectOptimisticLockingFailureException&lt;/code&gt;을 던짐.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;이걸 &lt;code&gt;@RestControllerAdvice&lt;/code&gt;에서 &lt;code&gt;409 Conflict&lt;/code&gt;로 바꿔주면 클라이언트가 깔끔하게 충돌을 인지할 수 있음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@RestControllerAdvice
+class ApiErrorHandler {
+    @ExceptionHandler(OptimisticLockingFailureException::class)
+    fun optimistic(e: OptimisticLockingFailureException): ResponseEntity&amp;lt;ErrorBody&amp;gt; =
+        ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(ErrorBody(&quot;CONCURRENT_MODIFICATION&quot;, &quot;다른 요청이 먼저 변경했습니다. 다시 조회 후 시도하세요.&quot;))
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;strong&gt;Kotlin + 사전 할당 UUID 조합 팁&lt;/strong&gt;: &lt;code&gt;@Version&lt;/code&gt;을 &lt;code&gt;Long? = null&lt;/code&gt;로 열어두면. 새 엔티티(&lt;code&gt;version == null&lt;/code&gt;)는 Spring Data JPA가 자동으로 &lt;code&gt;isNew() == true&lt;/code&gt;로 판단해서 &lt;code&gt;merge()&lt;/code&gt; 대신 &lt;code&gt;persist()&lt;/code&gt;를 호출함. 반대로 조회 후 detached 상태(&lt;code&gt;version != null&lt;/code&gt;)에서 &lt;code&gt;save()&lt;/code&gt;를 부르면 &lt;code&gt;merge()&lt;/code&gt;로 넘어가면서 낙관적 락 검증이 정상 동작함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;2. 진짜 놓치기 쉬운 함정: Bulk · Native SQL에서 &lt;code&gt;version&lt;/code&gt; 누락&lt;/h2&gt;
+&lt;p&gt;&lt;code&gt;@Version&lt;/code&gt;을 붙여두면 &quot;이제 이 테이블은 낙관적 락이 다 지켜주겠지.?&quot; 하고 방심하기 쉬움.
+근데 &lt;strong&gt;JPA를 우회하는 JDBC &lt;code&gt;JdbcTemplate.update()&lt;/code&gt;나 벌크 &lt;code&gt;@Query&lt;/code&gt;에서는 Hibernate가 &lt;code&gt;version&lt;/code&gt;을 자동으로 올려주지 않음.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;외부 API 한도 초과나 점검 때문에 같은 계정의 &lt;code&gt;PENDING&lt;/code&gt; 작업들을 한꺼번에 &lt;code&gt;PAUSED&lt;/code&gt;로 일시 중지하는 상황을 가정해 보자.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./optimistic-lock-bulk-sql.svg&quot; alt=&quot;낙관적 락 Version과 Bulk SQL 버전 누락 비교 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;흐름을 따라가 보면.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;T1&lt;/code&gt;이 JPA로 작업을 조회함 (&lt;code&gt;status = &apos;PENDING&apos;&lt;/code&gt;, &lt;code&gt;version = 0&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;커밋 직전 &lt;code&gt;T2&lt;/code&gt;가 JDBC 벌크 &lt;code&gt;UPDATE&lt;/code&gt;로 &lt;code&gt;status = &apos;PAUSED&apos;&lt;/code&gt;로 바꿔서 커밋함.&lt;/li&gt;
+&lt;li&gt;이때 &lt;strong&gt;&lt;code&gt;version = version + 1&lt;/code&gt;을 빼먹으면&lt;/strong&gt; DB의 &lt;code&gt;version&lt;/code&gt;은 여전히 &lt;code&gt;0&lt;/code&gt;임.&lt;/li&gt;
+&lt;li&gt;이제 &lt;code&gt;T1&lt;/code&gt;이 &lt;code&gt;priority = 10&lt;/code&gt;만 고쳐서 커밋하면. Hibernate는 아래 SQL을 날림.
+&lt;code&gt;UPDATE job SET status = &apos;PENDING&apos;, priority = 10, version = 1 WHERE id = ? AND version = 0&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;version&lt;/code&gt;이 아직 &lt;code&gt;0&lt;/code&gt;이라 조건이 그대로 통과돼 버리고. &lt;strong&gt;&lt;code&gt;PAUSED&lt;/code&gt; 상태가 아무 예외도 없이 옛 상태 &lt;code&gt;PENDING&lt;/code&gt;으로 덮어써짐(Lost Update).&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;반대로 벌크 SQL에 &lt;code&gt;version = version + 1&lt;/code&gt; 한 줄만 넣어주면.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;-- 나쁜 예: version 증가 누락 -&amp;gt; JPA 측 트랜잭션이 변경을 알아채지 못하고 덮어씀
+UPDATE job
+   SET status = &apos;PAUSED&apos;,
+       pause_reason = ?,
+       updated_at = ?
+ WHERE account_id = ? AND status = &apos;PENDING&apos;;
+
+-- 좋은 예: version = version + 1 명시 -&amp;gt; 늦은 JPA 커밋이 0행 갱신으로 차단됨
+UPDATE job
+   SET status = &apos;PAUSED&apos;,
+       pause_reason = ?,
+       version = version + 1,
+       updated_at = ?
+ WHERE account_id = ? AND status = &apos;PENDING&apos;;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;T2&lt;/code&gt;가 DB &lt;code&gt;version&lt;/code&gt;을 &lt;code&gt;1&lt;/code&gt;로 올려놨기 때문에. &lt;code&gt;T1&lt;/code&gt;의 &lt;code&gt;WHERE id = ? AND version = 0&lt;/code&gt;이 0행 갱신이 되면서 &lt;code&gt;ObjectOptimisticLockingFailureException&lt;/code&gt;이 터지고 &lt;strong&gt;&lt;code&gt;PAUSED&lt;/code&gt;가 안전하게 보호됨.&lt;/strong&gt;&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+&lt;code&gt;@Version&lt;/code&gt;이 붙은 테이블에 대해 **JDBC / Native SQL / JPQL 벌크 &lt;code&gt;UPDATE&lt;/code&gt;**를 새로 추가한다면. 코드 리뷰 체크리스트 1순위가 &lt;strong&gt;&lt;code&gt;SET ..., version = version + 1&lt;/code&gt; 들어갔나.?&lt;/strong&gt; 여야 함. 빼먹으면 테스트에선 잘 통과하다가 운영 경합 순간에 조용히 상태가 되돌아가더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. 비관적 락(&lt;code&gt;FOR UPDATE&lt;/code&gt;) vs 낙관적 락(&lt;code&gt;@Version&lt;/code&gt;) 한눈에 비교&lt;/h2&gt;
+&lt;p&gt;둘 중 뭘 고를지 헷갈릴 땐 아래 표 기준으로 잡으면 거의 안 틀림.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;구분&lt;/th&gt;
+&lt;th&gt;비관적 락 (&lt;code&gt;FOR UPDATE&lt;/code&gt;)&lt;/th&gt;
+&lt;th&gt;낙관적 락 (&lt;code&gt;@Version&lt;/code&gt;)&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;충돌 시 동작&lt;/td&gt;
+&lt;td&gt;선행 트랜잭션이 끝날 때까지 대기&lt;/td&gt;
+&lt;td&gt;늦은 쪽이 &lt;code&gt;409&lt;/code&gt; 예외로 실패&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;DB 락 유지 시간&lt;/td&gt;
+&lt;td&gt;트랜잭션 내내 행 락 점유&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;UPDATE&lt;/code&gt; 시점에만 짧게 검사&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;데드락 위험&lt;/td&gt;
+&lt;td&gt;여러 행을 다른 순서로 잠그면 발생 가능&lt;/td&gt;
+&lt;td&gt;상대적으로 낮음&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;어울리는 곳&lt;/td&gt;
+&lt;td&gt;충돌이 잦거나 실패하면 안 되는 처리&lt;/td&gt;
+&lt;td&gt;충돌이 드물고 재시도가 자연스러운 처리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;대표 예시&lt;/td&gt;
+&lt;td&gt;완료 보고, 토큰 교체, 재고 차감&lt;/td&gt;
+&lt;td&gt;작업 수정, 우선순위 변경, 승인&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;hr /&gt;
+&lt;p&gt;근데 여기서 한 걸음만 더 나가면 이런 상황이 나옴.
+&quot;&lt;strong&gt;서로 다른 컬럼&lt;/strong&gt;을 자주 고치는 요청 두 개(예: 기기 heartbeat vs 토큰 교체)가 부딪치는데. heartbeat가 &lt;code&gt;@Version&lt;/code&gt; 때문에 자꾸 &lt;code&gt;409&lt;/code&gt;로 실패하면 곤란하잖아.?&quot;&lt;/p&gt;
+&lt;p&gt;다음 편에서는 PostgreSQL 기본 격리 수준(&lt;code&gt;READ COMMITTED&lt;/code&gt;)에서 터지는 &lt;strong&gt;Lost Update&lt;/strong&gt;와 그걸 &lt;code&gt;@Modifying&lt;/code&gt; 부분 update로 푸는 방법, 그리고 따라오는 1차 캐시 함정까지 정리해 봄.&lt;/p&gt;
+</content:encoded></item><item><title>JPA 비관적 락(FOR UPDATE)으로 멱등성 지키기와 1차 캐시 스냅샷 함정</title><link>https://karyurid.github.io/posts/jpa-pessimistic-lock-and-first-level-cache-trap/</link><guid isPermaLink="true">https://karyurid.github.io/posts/jpa-pessimistic-lock-and-first-level-cache-trap/</guid><description>중복 요청이 동시에 몰릴 때 JPA 비관적 락(FOR UPDATE)으로 완료 보고를 직렬화하는 방법, 락 없이 먼저 조회하면 터지는 Hibernate 1차 캐시 스냅샷 함정(SQLState 23505), 그리고 DB UNIQUE 2차 방어선까지 정리한 글.</description><pubDate>Thu, 24 Dec 2026 03:15:00 GMT</pubDate><content:encoded>&lt;p&gt;비동기 작업 실행 서버랑 워커 클라이언트를 붙여서 쓰다 보면. &quot;서버는 처리 끝냈는데 응답만 유실돼서 워커가 같은 완료 보고를 한 번 더 보낸다&quot; 같은 일이 은근 자주 생기더라.
+거기에 사용자 요청, 워커 보고, 스케줄러까지 같은 행을 동시에 건드리기 시작하면. 락이나 버전 없이 짠 코드는 생각보다 금방 망가짐.&lt;/p&gt;
+&lt;p&gt;그래서 이번 시리즈에서는 &lt;strong&gt;JPA + PostgreSQL 환경에서 멱등성과 동시 수정을 지키는 4가지 주제&lt;/strong&gt;를 하나씩 뜯어서 정리해 둠.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;비관적 락(&lt;code&gt;FOR UPDATE&lt;/code&gt;)과 1차 캐시 스냅샷 함정&lt;/strong&gt; &lt;em&gt;(이번 글)&lt;/em&gt;&lt;/li&gt;
+&lt;li&gt;[[jpa-optimistic-lock-version-and-bulk-sql/index|낙관적 락(@Version)과 Bulk·Native SQL 버전 누락]]&lt;/li&gt;
+&lt;li&gt;[[jpa-partial-update-lost-update-and-modifying/index|PostgreSQL READ COMMITTED의 Lost Update와 @Modifying 부분 update]]&lt;/li&gt;
+&lt;li&gt;[[concurrency-bug-409-conflict-and-postgres-deadlock/index|실전 버그 해부 — HTTP 409 의미 충돌, Lease 연장 분리, PostgreSQL 40P01 데드락]]&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;먼저 큰 그림부터 표 하나로 잡아두면 이럼.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;방어 수단&lt;/th&gt;
+&lt;th&gt;충돌 시 동작&lt;/th&gt;
+&lt;th&gt;어울리는 상황&lt;/th&gt;
+&lt;th&gt;대표적인 적용 지점&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;비관적 락 (&lt;code&gt;FOR UPDATE&lt;/code&gt;)&lt;/td&gt;
+&lt;td&gt;나중 트랜잭션이 대기&lt;/td&gt;
+&lt;td&gt;충돌이 잦거나 실패 대신 멱등 정상 응답을 줘야 함&lt;/td&gt;
+&lt;td&gt;작업 완료 보고, 토큰 교체&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;낙관적 락 (&lt;code&gt;@Version&lt;/code&gt;)&lt;/td&gt;
+&lt;td&gt;늦은 쪽이 &lt;code&gt;409&lt;/code&gt; 실패&lt;/td&gt;
+&lt;td&gt;충돌이 드물고 클라이언트가 재조회·재시도 가능&lt;/td&gt;
+&lt;td&gt;작업 수정, 우선순위 변경, 승인&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;부분 update (&lt;code&gt;@Modifying&lt;/code&gt;)&lt;/td&gt;
+&lt;td&gt;서로 다른 컬럼은 충돌 없음&lt;/td&gt;
+&lt;td&gt;잦은 갱신이 다른 컬럼 수정과 겹침&lt;/td&gt;
+&lt;td&gt;heartbeat, lease 만료 연장&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;DB &lt;code&gt;UNIQUE&lt;/code&gt; 제약&lt;/td&gt;
+&lt;td&gt;예외(&lt;code&gt;23505&lt;/code&gt;) 또는 &lt;code&gt;DO NOTHING&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;앱 버그·우회 경로가 있어도 최후 보루&lt;/td&gt;
+&lt;td&gt;비용 기록, 실행 로그 청크&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;hr /&gt;
+&lt;h2&gt;1. 같은 &lt;code&gt;job_run_id&lt;/code&gt; 보고가 5개 스레드로 동시에 들어온다면.?&lt;/h2&gt;
+&lt;p&gt;이해를 돕기 위해 &lt;strong&gt;분산 작업 큐&lt;/strong&gt;에서 흔히 쓰이는 최소한의 예시 테이블 4개를 가정해 보자.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;job&lt;/code&gt;: 사용자가 요청한 작업 (상태, 우선순위, 재시도 횟수, &lt;code&gt;version&lt;/code&gt;)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;job_run&lt;/code&gt;: 작업 1회 실행 시도 (작업당 여러 번 시도 가능)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;billing_record&lt;/code&gt;: 실행 1건당 &lt;strong&gt;딱 1회만&lt;/strong&gt; 기록되는 과금·정산 테이블 (&lt;code&gt;UNIQUE(job_run_id)&lt;/code&gt;)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;job_log&lt;/code&gt;: 실행 중 올라오는 로그 청크 (&lt;code&gt;UNIQUE(job_run_id, seq)&lt;/code&gt;)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;워커 클라이언트가 완료 보고를 보낼 때 타임아웃이 나면 재시도함.
+그러면 같은 &lt;code&gt;job_run_id&lt;/code&gt;에 대해 요청 5건이 동시에 꽂힐 수도 있잖아.&lt;/p&gt;
+&lt;p&gt;이때 기대하는 결과는 딱 하나임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;첫 번째 1건만&lt;/strong&gt;: 정산 기록(&lt;code&gt;BillingRecord&lt;/code&gt;) 저장, &lt;code&gt;job_run&lt;/code&gt; 상태를 &lt;code&gt;SUCCEEDED&lt;/code&gt;/&lt;code&gt;FAILED&lt;/code&gt;로 변경, &lt;code&gt;job.retryCount&lt;/code&gt; 증가(재시도 가능 실패일 때), &lt;code&gt;duplicate = false&lt;/code&gt; 반환.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;나머지 4건&lt;/strong&gt;: DB 예외로 터지지 않고, 이미 저장된 최종 상태를 그대로 돌려주며 &lt;code&gt;duplicate = true&lt;/code&gt; 반환.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;그래서 보통 아래처럼 &lt;code&gt;PESSIMISTIC_WRITE&lt;/code&gt;(&lt;code&gt;SELECT ... FOR UPDATE&lt;/code&gt;)로 &lt;code&gt;JobRun&lt;/code&gt; 행을 잠금.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;interface JobRunRepository : JpaRepository&amp;lt;JobRun, UUID&amp;gt; {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(&quot;select r from JobRun r where r.id = :id&quot;)
+    fun findForUpdate(id: UUID): JobRun?
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;여기까진 다들 무난하게 쓰는데. 정작 실무에서 많이 밟는 지뢰가 &lt;strong&gt;조회 순서&lt;/strong&gt;더라.&lt;/p&gt;
+&lt;h2&gt;2. 진짜 무서운 함정: &quot;락 없이 먼저 읽고 → 나중에 &lt;code&gt;FOR UPDATE&lt;/code&gt;&quot;&lt;/h2&gt;
+&lt;p&gt;&quot;일단 &lt;code&gt;findById(jobRunId)&lt;/code&gt;로 &lt;code&gt;jobId&lt;/code&gt;부터 알아내야지. 그다음에 &lt;code&gt;job&lt;/code&gt;이랑 &lt;code&gt;job_run&lt;/code&gt;을 잠그면 되겠네.?&quot;&lt;/p&gt;
+&lt;p&gt;이렇게 짜면 &lt;strong&gt;100% 1차 캐시 함정&lt;/strong&gt;에 걸림. 아래 그림 보면 바로 감이 옴.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./pessimistic-lock-cache-trap.svg&quot; alt=&quot;비관적 락 선조회 후 락 함정과 선락 후조회 비교 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;순서대로 따라가 보면 꽤 황당함.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;T1&lt;/code&gt;, &lt;code&gt;T2&lt;/code&gt; 둘 다 트랜잭션 안에서 락 없이 &lt;code&gt;jobRuns.findById(jobRunId)&lt;/code&gt;를 먼저 부름.&lt;/li&gt;
+&lt;li&gt;이 순간 &lt;strong&gt;양쪽 영속성 컨텍스트(1차 캐시)에 &lt;code&gt;RUNNING&lt;/code&gt; 객체가 저장됨.&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;T1&lt;/code&gt;이 먼저 &lt;code&gt;findForUpdate(jobRunId)&lt;/code&gt;로 락을 잡고 &lt;code&gt;SUCCEEDED&lt;/code&gt;로 바꾸고, 정산 기록 &lt;code&gt;INSERT&lt;/code&gt;까지 해서 &lt;strong&gt;커밋&lt;/strong&gt;함.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;T2&lt;/code&gt;는 락을 기다렸다가 &lt;code&gt;T1&lt;/code&gt; 커밋 직후 &lt;code&gt;findForUpdate(jobRunId)&lt;/code&gt;를 실행함. DB에서는 분명 &lt;code&gt;SUCCEEDED&lt;/code&gt; 행을 읽었음.&lt;/li&gt;
+&lt;li&gt;근데 &lt;strong&gt;Hibernate는 영속성 컨텍스트에 이미 같은 PK의 엔티티가 관리 중이면 DB 결과 대신 1차 캐시에 있던 옛 객체(&lt;code&gt;RUNNING&lt;/code&gt;)를 그대로 돌려줌.&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;T2&lt;/code&gt;는 여전히 &lt;code&gt;RUNNING&lt;/code&gt;인 줄 알고 중복 정산 &lt;code&gt;INSERT&lt;/code&gt;를 시도하다가 **&lt;code&gt;billing_record.job_run_id UNIQUE&lt;/code&gt; 제약 위반(&lt;code&gt;SQLState 23505&lt;/code&gt;)**으로 뻗어버림. ㅋ&lt;/li&gt;
+&lt;/ol&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+PostgreSQL 17 + Spring Boot &lt;code&gt;4.1&lt;/code&gt; 환경에서 &lt;code&gt;T1&lt;/code&gt;·&lt;code&gt;T2&lt;/code&gt;를 &lt;code&gt;CountDownLatch&lt;/code&gt;로 맞물려 돌려봐도, &lt;code&gt;T2&lt;/code&gt;가 &lt;code&gt;findForUpdate()&lt;/code&gt; 직후에 &lt;code&gt;RUNNING&lt;/code&gt;을 돌려받고 &lt;code&gt;DataIntegrityViolationException&lt;/code&gt;(&lt;code&gt;SQLState 23505&lt;/code&gt;)으로 실패하는 게 그대로 재현됨. &quot;DB 락을 걸었으니 당연히 최신 값을 주겠지.?&quot;라고 믿으면 안 되더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. 해법: &lt;code&gt;job_id&lt;/code&gt;는 JDBC 스칼라로, 첫 엔티티 조회부터 락으로&lt;/h2&gt;
+&lt;p&gt;핵심 규칙은 하나임. &lt;strong&gt;엔티티를 1차 캐시에 올리는 첫 조회부터 락을 건다.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;job&lt;/code&gt;이랑 &lt;code&gt;job_run&lt;/code&gt;을 둘 다 잠그고 싶을 때(왜 &lt;code&gt;job&lt;/code&gt;까지 같이 잠가야 하는지는 4편에서 자세히 다룸), &lt;code&gt;job_id&lt;/code&gt;를 알기 위해 &lt;code&gt;jobRuns.findById()&lt;/code&gt;를 쓰면 안 됨. &lt;strong&gt;엔티티 매핑을 타지 않는 JDBC 스칼라 쿼리&lt;/strong&gt;로 &lt;code&gt;job_id&lt;/code&gt;만 꺼내와야 1차 캐시가 깨끗하게 유지됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Service
+class JobExecutionService(
+    private val jobs: JobRepository,
+    private val jobRuns: JobRunRepository,
+    private val billings: BillingRecordRepository,
+    private val jdbc: JdbcTemplate,
+    private val clock: Clock,
+) {
+    /**
+     * 엔티티가 아니라 JDBC로 job_id만 먼저 알아내야 1차 캐시에 옛 상태가 남지 않는다.
+     * Job -&amp;gt; JobRun 순서로 잠가 회수 스케줄러와의 교착도 함께 막는다.
+     */
+    private fun lockJobAndRun(jobRunId: UUID): JobRun? {
+        val jobId = jdbc.query(
+            &quot;SELECT job_id FROM job_run WHERE id = ?&quot;,
+            { rs, _ -&amp;gt; rs.getObject(1, UUID::class.java) },
+            jobRunId,
+        ).firstOrNull() ?: return null
+        jobs.findForUpdate(jobId)
+        return jobRuns.findForUpdate(jobRunId)
+    }
+
+    @Transactional
+    fun complete(jobRunId: UUID, outcome: RunOutcome, amount: BigDecimal): CompleteResult {
+        val now = clock.instant()
+        val run = lockJobAndRun(jobRunId) ?: throw NotFound(&quot;job_run&quot;)
+        val job = jobs.findById(run.jobId).orElseThrow()
+
+        if (run.status == RunStatus.SUCCEEDED || run.status == RunStatus.FAILED || run.status == RunStatus.STALE) {
+            return CompleteResult(run.id, run.status, job.status, duplicate = true)
+        }
+
+        if (!billings.existsByJobRunId(run.id)) {
+            billings.save(BillingRecord(jobRunId = run.id, amount = amount, createdAt = now))
+        }
+        run.outcome = outcome
+        run.endedAt = now
+        run.status = if (outcome == RunOutcome.SUCCESS) RunStatus.SUCCEEDED else RunStatus.FAILED
+
+        when {
+            outcome == RunOutcome.SUCCESS -&amp;gt; job.transitionTo(JobStatus.COMPLETED, now)
+            outcome.retryable &amp;amp;&amp;amp; job.retryCount &amp;lt; job.maxRetries -&amp;gt; {
+                job.retryCount++
+                job.transitionTo(JobStatus.PENDING, now, &quot;재시도 ${job.retryCount}/${job.maxRetries}&quot;)
+            }
+            else -&amp;gt; job.transitionTo(JobStatus.FAILED, now, outcome.name)
+        }
+        return CompleteResult(run.id, run.status, job.status, duplicate = false)
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;이렇게 짜두고 스레드 5개를 &lt;code&gt;CyclicBarrier&lt;/code&gt;로 동시에 출발시켜 보면.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;SUCCESS&lt;/code&gt; 동시 5건 → 최초 1건만 &lt;code&gt;duplicate = false&lt;/code&gt;, 나머지 4건 &lt;code&gt;duplicate = true&lt;/code&gt;, &lt;code&gt;billing_record&lt;/code&gt; 정확히 &lt;strong&gt;1건&lt;/strong&gt;.&lt;/li&gt;
+&lt;li&gt;재시도 가능한 &lt;code&gt;RETRYABLE_ERROR&lt;/code&gt; 동시 5건 → 최초 1건만 처리, &lt;code&gt;job.retryCount&lt;/code&gt; 정확히 &lt;strong&gt;1회만 증가&lt;/strong&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+만약 어쩔 수 없이 이미 엔티티를 조회한 뒤에 다시 락을 걸어야 하는 구조라면. &lt;code&gt;EntityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE)&lt;/code&gt;를 써야 1차 캐시를 DB 최신 값으로 덮어쓰면서 락을 잡을 수 있음. 그래도 처음부터 선락 후조회로 설계하는 게 제일 깔끔하더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;4. DB &lt;code&gt;UNIQUE&lt;/code&gt; 제약은 두 번째 방어선&lt;/h2&gt;
+&lt;p&gt;&quot;&lt;code&gt;billing_record.job_run_id&lt;/code&gt;에 &lt;code&gt;UNIQUE&lt;/code&gt; 제약 걸어뒀는데 굳이 &lt;code&gt;job_run&lt;/code&gt; 행까지 잠가야 하나.?&quot;&lt;/p&gt;
+&lt;p&gt;생각보다 이 질문 많이 나오는데. 답은 명확함.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;UNIQUE&lt;/code&gt; 제약만 있으면&lt;/strong&gt;: 두 번째 보고가 &lt;code&gt;23505&lt;/code&gt; 예외로 끝남. 게다가 정산 기록 말고 다른 부수 효과(&lt;code&gt;job.retryCount&lt;/code&gt; 증가, 상태 전환, 완료 이벤트 발행 등)가 중복으로 돌거나 롤백 순서가 꼬이기 쉬움.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;행 락 + 상태 확인이 있으면&lt;/strong&gt;: 이미 처리된 결과를 예외 없이 &lt;code&gt;duplicate = true&lt;/code&gt; 정상 응답으로 돌려줄 수 있고, 부수 효과도 정확히 1회만 일어남.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;그래서 역할은 딱 이렇게 나누는 게 좋더라.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;대상&lt;/th&gt;
+&lt;th&gt;멱등성을 지키는 키&lt;/th&gt;
+&lt;th&gt;적용 방식&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;완료 보고&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;job&lt;/code&gt;, &lt;code&gt;job_run&lt;/code&gt; 행 락 + 종료 상태 확인&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;findForUpdate&lt;/code&gt; 직렬화 + &lt;code&gt;duplicate = true&lt;/code&gt; 정상 응답&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;정산 기록&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;billing_record.job_run_id UNIQUE&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;existsByJobRunId&lt;/code&gt; 사전 확인 + DB &lt;code&gt;UNIQUE&lt;/code&gt; 최후 방어&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;실행 로그&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;UNIQUE (job_run_id, seq)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;INSERT ... ON CONFLICT (job_run_id, seq) DO NOTHING&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;로그 청크처럼 &quot;그냥 중복이면 조용히 버려도 되는&quot; 추가 전용 데이터는 행 락까지 잡을 필요 없이. PostgreSQL의 &lt;code&gt;ON CONFLICT DO NOTHING&lt;/code&gt; 한 줄로 깔끔하게 끝남.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;INSERT INTO job_log (id, job_run_id, seq, line, created_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (job_run_id, seq) DO NOTHING;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;hr /&gt;
+&lt;p&gt;정리하자면 비관적 락의 핵심은 &lt;code&gt;FOR UPDATE&lt;/code&gt; 어노테이션 하나 붙이는 게 아니라. **&quot;엔티티를 처음 읽는 순간부터 락을 건다&quot;**랑 **&quot;DB &lt;code&gt;UNIQUE&lt;/code&gt;를 2차 방어선으로 같이 둔다&quot;**임.&lt;/p&gt;
+&lt;p&gt;다음 편에서는 충돌이 드문 수정 API에서 행 락 없이 동시 수정을 막는 &lt;strong&gt;&lt;code&gt;@Version&lt;/code&gt; 낙관적 락&lt;/strong&gt;이랑, JPA를 우회하는 벌크 SQL에서 자주 빼먹는 함정을 정리해 봄. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Spring Boot HTTP 요청 처리 파이프라인 정리 (Filter·Interceptor·AOP·트랜잭션·예외 경계까지)</title><link>https://karyurid.github.io/posts/spring-boot-http-request-pipeline/</link><guid isPermaLink="true">https://karyurid.github.io/posts/spring-boot-http-request-pipeline/</guid><description>클라이언트 HTTP 요청이 Tomcat Servlet Filter, Spring Security, DispatcherServlet, HandlerInterceptor, ArgumentResolver, AOP/@Transactional, 도메인 이벤트, 예외 처리와 ThreadLocal 정리까지 통과하는 전체 런타임 파이프라인을 정리한 글.</description><pubDate>Thu, 24 Dec 2026 01:20:00 GMT</pubDate><content:encoded>&lt;p&gt;[[spring-boot-macro-lifecycle/index|거시적 생명주기]]랑 [[spring-boot-bean-micro-lifecycle/index|단일 빈 미시적 생명주기]]까지 다 뜯어봤으면. 이제 서버랑 AOP 프록시는 준비 완료임.
+이번 글은 &lt;strong&gt;실제 HTTP 요청 1건이 들어와서 응답으로 나갈 때까지 통과하는 런타임 파이프라인&lt;/strong&gt;을 한 번에 정리해 둔 글임.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;Filter&lt;/code&gt;랑 &lt;code&gt;Interceptor&lt;/code&gt;, &lt;code&gt;AOP&lt;/code&gt; 위치가 헷갈리거나. &quot;&lt;code&gt;@RestControllerAdvice&lt;/code&gt;가 왜 필터 예외를 못 잡지.?&quot; 같은 게 아리송할 때 이 그림 하나만 봐도 바로 정리되더라.&lt;/p&gt;
+&lt;h2&gt;1. HTTP 요청 처리 전체 파이프라인 (1~5구간)&lt;/h2&gt;
+&lt;p&gt;서버가 &lt;code&gt;6단계&lt;/code&gt;까지 기동된 뒤 HTTP 요청이 들어오면 아래 5개 구간을 순서대로 통과함.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./spring-http-request-pipeline.svg&quot; alt=&quot;Spring Boot HTTP 요청 처리 파이프라인 1구간부터 5구간 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;요청 한 건의 동선을 크게 끊어 읽으면 이럼.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Servlet Filter 전처리 (Tomcat 영역)&lt;/strong&gt;: 인코딩, CORS, &lt;code&gt;MDC&lt;/code&gt;/&lt;code&gt;ThreadLocal&lt;/code&gt; &lt;code&gt;traceId&lt;/code&gt; 세팅, 그리고 &lt;strong&gt;Spring Security&lt;/strong&gt;(&lt;code&gt;DelegatingFilterProxy&lt;/code&gt; → &lt;code&gt;FilterChainProxy&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;DispatcherServlet&lt;/code&gt; 진입 (Spring MVC)&lt;/strong&gt;: &lt;code&gt;HandlerMapping&lt;/code&gt; → &lt;code&gt;HandlerInterceptor.preHandle()&lt;/code&gt; → &lt;code&gt;HandlerAdapter&lt;/code&gt;(&lt;code&gt;ArgumentResolver&lt;/code&gt;, &lt;code&gt;HttpMessageConverter&lt;/code&gt;, &lt;code&gt;RequestBodyAdvice&lt;/code&gt;, &lt;code&gt;@Valid&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;애플리케이션 · AOP · 트랜잭션 · 이벤트&lt;/strong&gt;: &lt;code&gt;@RestController&lt;/code&gt; → &lt;strong&gt;AOP 프록시&lt;/strong&gt;(&lt;code&gt;@Aspect&lt;/code&gt;, &lt;code&gt;@Transactional&lt;/code&gt;) → &lt;code&gt;@Service&lt;/code&gt; → &lt;code&gt;@Repository&lt;/code&gt; → 도메인 이벤트(&lt;code&gt;@EventListener&lt;/code&gt; / &lt;code&gt;@TransactionalEventListener&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;응답 변환 · 예외 처리&lt;/strong&gt;: 정상 시 &lt;code&gt;ResponseBodyAdvice&lt;/code&gt; → &lt;code&gt;HttpMessageConverter&lt;/code&gt; → &lt;code&gt;postHandle()&lt;/code&gt;. 예외 시 &lt;code&gt;HandlerExceptionResolver&lt;/code&gt; → &lt;code&gt;@RestControllerAdvice&lt;/code&gt;. 마지막에 공통 &lt;code&gt;afterCompletion()&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Servlet Filter 후처리 (&lt;code&gt;finally&lt;/code&gt;)&lt;/strong&gt;: 응답 시간 기록, &lt;strong&gt;&lt;code&gt;MDC.remove()&lt;/code&gt; / &lt;code&gt;ThreadLocal.remove()&lt;/code&gt;&lt;/strong&gt; 후 클라이언트 응답 반환.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;2. Filter vs Interceptor vs AOP 비교&lt;/h2&gt;
+&lt;p&gt;실무에서 &quot;이 로직을 필터에 넣을까, 인터셉터에 넣을까, AOP로 뺄까.?&quot; 고민될 때 기준 표임.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;구분&lt;/th&gt;
+&lt;th&gt;&lt;strong&gt;Filter&lt;/strong&gt; (&lt;code&gt;jakarta.servlet.Filter&lt;/code&gt;)&lt;/th&gt;
+&lt;th&gt;&lt;strong&gt;Interceptor&lt;/strong&gt; (&lt;code&gt;HandlerInterceptor&lt;/code&gt;)&lt;/th&gt;
+&lt;th&gt;&lt;strong&gt;AOP&lt;/strong&gt; (&lt;code&gt;@Aspect&lt;/code&gt;, &lt;code&gt;@Transactional&lt;/code&gt;)&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;관리 영역&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;서블릿 컨테이너 (Tomcat)&lt;/td&gt;
+&lt;td&gt;Spring MVC (&lt;code&gt;DispatcherServlet&lt;/code&gt; 내부)&lt;/td&gt;
+&lt;td&gt;Spring IoC 컨테이너 (프록시 기반)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;실행 시점&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;DispatcherServlet&lt;/code&gt; 진입 전/후&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Controller&lt;/code&gt; 호출 전/후/완료 후&lt;/td&gt;
+&lt;td&gt;메서드(Service 등) 호출 전/후&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;다루는 대상&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;원시 &lt;code&gt;ServletRequest&lt;/code&gt; / &lt;code&gt;ServletResponse&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;HttpServletRequest&lt;/code&gt; + &lt;code&gt;HandlerMethod&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;파라미터, 리턴값, 어노테이션, 도메인 객체&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;Request/Response 변조&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;가능 (Wrapper로 body 재읽기 등)&lt;/td&gt;
+&lt;td&gt;불가 (참조/속성 추가만 가능)&lt;/td&gt;
+&lt;td&gt;HTTP 계층과 무관&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;예외 처리 주체&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;필터 내부 직접 응답 / &lt;code&gt;ErrorController&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@RestControllerAdvice&lt;/code&gt;가 포착&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@RestControllerAdvice&lt;/code&gt;가 포착&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;strong&gt;대표 용도&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;인코딩, CORS, Spring Security, Trace ID(MDC)&lt;/td&gt;
+&lt;td&gt;권한 어노테이션 검사, API 감사 로그, Locale, OSIV&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@Transactional&lt;/code&gt;, 캐시, 분산 락, 실행 시간 측정&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;쉽게 고르자면. **요청·응답 원문이나 보안 경계면 &lt;code&gt;Filter&lt;/code&gt;, 컨트롤러 메서드 메타데이터가 필요하면 &lt;code&gt;Interceptor&lt;/code&gt;, HTTP랑 상관없는 비즈니스 공통 관심사는 &lt;code&gt;AOP&lt;/code&gt;**임.&lt;/p&gt;
+&lt;h2&gt;3. HTTP 경계에서 제일 헷갈리는 실무 포인트 4가지&lt;/h2&gt;
+&lt;h3&gt;1) &lt;code&gt;@RestControllerAdvice&lt;/code&gt;가 Filter 예외를 못 잡는 이유&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;@RestControllerAdvice&lt;/code&gt;는 &lt;code&gt;DispatcherServlet&lt;/code&gt; 안쪽의 &lt;code&gt;HandlerExceptionResolver&lt;/code&gt;로 동작함.
+그래서 그 앞단(&lt;code&gt;Filter&lt;/code&gt;)에서 터진 예외나 인증 실패는 아예 컨트롤러 레이어까지 도달하지 못하더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;class ApiAuthFilter : OncePerRequestFilter() {
+    override fun doFilterInternal(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+    ) {
+        if (request.getHeader(&quot;Authorization&quot;).isNullOrBlank()) {
+            // DispatcherServlet 진입 전이라 @RestControllerAdvice를 타지 못함 -&amp;gt; 직접 JSON 응답 작성
+            response.status = HttpStatus.UNAUTHORIZED.value()
+            response.contentType = MediaType.APPLICATION_JSON_VALUE
+            response.characterEncoding = Charsets.UTF_8.name()
+            response.writer.write(&quot;&quot;&quot;{&quot;code&quot;:&quot;UNAUTHORIZED&quot;,&quot;message&quot;:&quot;인증 정보가 없어 필터 단계에서 차단됨&quot;}&quot;&quot;&quot;)
+            return
+        }
+        filterChain.doFilter(request, response)
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;필터 예외도 API 공통 에러 포맷으로 맞추고 싶으면. 위처럼 필터에서 직접 응답을 쓰거나 &lt;code&gt;HandlerExceptionResolver&lt;/code&gt; 빈을 주입받아 명시적으로 위임해 주면 됨.&lt;/p&gt;
+&lt;h3&gt;2) Spring Security가 Interceptor가 아니라 Filter인 이유&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;Spring Security&lt;/code&gt;는 &lt;code&gt;DelegatingFilterProxy&lt;/code&gt; → &lt;code&gt;FilterChainProxy&lt;/code&gt; 구조로 &lt;strong&gt;&lt;code&gt;DispatcherServlet&lt;/code&gt; 바깥&lt;/strong&gt;에 붙어 있음.
+덕분에 컨트롤러로 안 가는 정적 리소스나 다른 서블릿, 아예 존재하지 않는 경로까지 한 번에 인증·인가로 차단할 수 있음. (인터셉터로 짰으면 정적 경로나 예외 경로마다 구멍 나기 딱 좋았을 듯. ㅋ)&lt;/p&gt;
+&lt;h3&gt;3) 예외 · 차단 시 &lt;code&gt;postHandle()&lt;/code&gt;과 &lt;code&gt;afterCompletion()&lt;/code&gt; 동작 차이&lt;/h3&gt;
+&lt;p&gt;예외나 차단 위치에 따라 3가지 케이스로 갈리는데. 특히 2번은 은근 많이들 헷갈리는 규약임.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;상황&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;Controller&lt;/code&gt;&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;postHandle()&lt;/code&gt;&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;@RestControllerAdvice&lt;/code&gt;&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;afterCompletion()&lt;/code&gt;&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;preHandle()&lt;/code&gt;에서 &lt;code&gt;false&lt;/code&gt; 반환&lt;/td&gt;
+&lt;td&gt;실행 안 됨&lt;/td&gt;
+&lt;td&gt;실행 안 됨&lt;/td&gt;
+&lt;td&gt;실행 안 됨&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;본인 미실행&lt;/strong&gt; (앞선 &lt;code&gt;true&lt;/code&gt; 인터셉터만 역순 실행)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;preHandle()&lt;/code&gt;에서 예외 발생&lt;/td&gt;
+&lt;td&gt;실행 안 됨&lt;/td&gt;
+&lt;td&gt;실행 안 됨&lt;/td&gt;
+&lt;td&gt;실행됨&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;본인 미실행&lt;/strong&gt; (앞선 &lt;code&gt;true&lt;/code&gt; 인터셉터만 역순 실행)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;Controller&lt;/code&gt; / &lt;code&gt;Service&lt;/code&gt; 예외 발생&lt;/td&gt;
+&lt;td&gt;실행됨&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;생략됨&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;실행됨&lt;/td&gt;
+&lt;td&gt;실행됨&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+Spring &lt;code&gt;HandlerExecutionChain&lt;/code&gt; 규약상 &lt;strong&gt;&lt;code&gt;preHandle()&lt;/code&gt;이 &lt;code&gt;true&lt;/code&gt;를 반환한 인터셉터만&lt;/strong&gt; 인덱스가 올라가며 &lt;code&gt;afterCompletion()&lt;/code&gt;이 호출됨. 그래서 &lt;code&gt;preHandle()&lt;/code&gt;에서 직접 예외를 던지거나 &lt;code&gt;false&lt;/code&gt;를 반환한 인터셉터 &lt;strong&gt;본인&lt;/strong&gt;의 &lt;code&gt;afterCompletion()&lt;/code&gt;은 안 돎. (리소스 정리가 필요하면 &lt;code&gt;Filter&lt;/code&gt;의 &lt;code&gt;finally&lt;/code&gt;에 두는 게 훨씬 확실함.)&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;4) OSIV(&lt;code&gt;spring.jpa.open-in-view&lt;/code&gt;)와 DB 커넥션 수명&lt;/h3&gt;
+&lt;p&gt;Spring Boot 기본값인 &lt;code&gt;open-in-view: true&lt;/code&gt;에서는 &lt;code&gt;OpenEntityManagerInViewInterceptor&lt;/code&gt;가 &lt;code&gt;preHandle()&lt;/code&gt; 시점에 영속성 컨텍스트를 열고 &lt;code&gt;afterCompletion()&lt;/code&gt;에서 닫음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Controller에서 지연 로딩(Lazy Loading)이 편하다는 장점은 있지만.&lt;/li&gt;
+&lt;li&gt;서비스 메서드 밖에서 외부 API 호출이나 무거운 응답 직렬화를 하는 동안에도 &lt;strong&gt;DB 커넥션을 계속 물고 있음.&lt;/strong&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;고트래픽 서비스라면 보통 &lt;code&gt;spring.jpa.open-in-view: false&lt;/code&gt;로 꺼서. 영속성 컨텍스트와 커넥션 수명을 &lt;strong&gt;&lt;code&gt;@Transactional&lt;/code&gt; 경계와 정확히 일치&lt;/strong&gt;시키는 쪽이 훨씬 안전하더라.&lt;/p&gt;
+&lt;h2&gt;4. 런타임 확장: 트랜잭션 · 이벤트 · &lt;code&gt;ThreadLocal&lt;/code&gt; · &lt;code&gt;@Async&lt;/code&gt;&lt;/h2&gt;
+&lt;p&gt;HTTP 파이프라인 안쪽에서 실제로 매일 같이 마주치는 3가지 흐름도 같이 묶어 둠.&lt;/p&gt;
+&lt;h3&gt;1) &lt;code&gt;@Transactional&lt;/code&gt; + &lt;code&gt;@EventListener&lt;/code&gt; vs &lt;code&gt;@TransactionalEventListener&lt;/code&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;@Service&lt;/code&gt; 안에서 &lt;code&gt;applicationEventPublisher.publishEvent(event)&lt;/code&gt;를 던지면 리스너 종류에 따라 실행 타이밍이 완전히 갈림.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;일반 &lt;code&gt;@EventListener&lt;/code&gt;&lt;/strong&gt;: &lt;code&gt;publishEvent()&lt;/code&gt;를 호출한 그 자리에서 &lt;strong&gt;즉시 동기 실행&lt;/strong&gt; (같은 트랜잭션 안).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@TransactionalEventListener&lt;/code&gt;&lt;/strong&gt;: 트랜잭션 상태 변화 시점까지 보류했다가 실행.
+&lt;ul&gt;
+&lt;li&gt;정상 시: &lt;code&gt;BEFORE_COMMIT&lt;/code&gt; → JPA Dirty Checking &amp;amp; &lt;code&gt;flush()&lt;/code&gt; → &lt;strong&gt;DB &lt;code&gt;COMMIT&lt;/code&gt;&lt;/strong&gt; → &lt;strong&gt;&lt;code&gt;AFTER_COMMIT&lt;/code&gt;&lt;/strong&gt; (외부 알림·Kafka 발행 적소)&lt;/li&gt;
+&lt;li&gt;예외 시: &lt;strong&gt;DB &lt;code&gt;ROLLBACK&lt;/code&gt;&lt;/strong&gt; → &lt;strong&gt;&lt;code&gt;AFTER_ROLLBACK&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;공통(finally): &lt;strong&gt;&lt;code&gt;AFTER_COMPLETION&lt;/code&gt;&lt;/strong&gt; → 영속성 컨텍스트 종료 + HikariCP 커넥션 반납&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;pre&gt;&lt;code&gt;@Component
+class OrderEventListener {
+    @EventListener
+    fun onSyncEvent(event: OrderCreatedEvent) {
+        // publishEvent() 호출 즉시 같은 트랜잭션에서 실행
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+    fun onBeforeCommit(event: OrderCreatedEvent) {
+        // DB 커밋 직전 실행
+    }
+
+    @Order(1)
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    fun onAfterCommit(event: OrderCreatedEvent) {
+        // DB 커밋 확정 후 실행 (외부 알림 · 메시지 발행)
+    }
+
+    @Order(1)
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_ROLLBACK)
+    fun onAfterRollback(event: OrderCreatedEvent) {
+        // DB 롤백 확정 후 실행
+    }
+
+    @Order(2)
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMPLETION)
+    fun onAfterCompletion(event: OrderCreatedEvent) {
+        // 커밋 · 롤백 무관하게 트랜잭션 종료 후 실행
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+주의할 점 딱 두 가지.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;AFTER_COMMIT&lt;/code&gt;/&lt;code&gt;AFTER_ROLLBACK&lt;/code&gt;과 &lt;code&gt;AFTER_COMPLETION&lt;/code&gt;은 모두 트랜잭션 종료 시점의 &lt;code&gt;afterCompletion&lt;/code&gt; 동기화 콜백에서 도니까. 순서를 확정하려면 위처럼 **&lt;code&gt;@Order&lt;/code&gt;**를 명시해 둬야 함.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;AFTER_COMMIT&lt;/code&gt; 안에서는 이미 커밋이 끝나 있어서. 그 안에서 DB를 다시 수정하려면 **&lt;code&gt;@Transactional(propagation = Propagation.REQUIRES_NEW)&lt;/code&gt;**로 새 트랜잭션을 열어야 함.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;2) Tomcat 스레드 풀 재사용과 &lt;code&gt;ThreadLocal&lt;/code&gt; · &lt;code&gt;MDC&lt;/code&gt; 정리&lt;/h3&gt;
+&lt;p&gt;Tomcat 워커 스레드는 풀에 반환됐다가 다음 요청에 그대로 재사용됨.
+&lt;code&gt;SecurityContextHolder&lt;/code&gt;, SLF4J &lt;code&gt;MDC&lt;/code&gt;, &lt;code&gt;TransactionSynchronizationManager&lt;/code&gt;, &lt;code&gt;LocaleContextHolder&lt;/code&gt;가 죄다 &lt;code&gt;ThreadLocal&lt;/code&gt; 기반이라. 커스텀 &lt;code&gt;ThreadLocal&lt;/code&gt;을 쓰고 &lt;code&gt;remove()&lt;/code&gt;를 빼먹으면 &lt;strong&gt;다음 요청 B에 요청 A의 &lt;code&gt;traceId&lt;/code&gt;나 유저 정보가 섞여 버리는&lt;/strong&gt; 끔찍한 사고가 남..&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;class TraceIdFilter : OncePerRequestFilter() {
+    override fun doFilterInternal(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+    ) {
+        val traceId = request.getHeader(&quot;X-Trace-Id&quot;)?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().substring(0, 8)
+        MDC.put(&quot;traceId&quot;, traceId)
+        RequestTraceContext.set(traceId)
+        response.setHeader(&quot;X-Trace-Id&quot;, traceId)
+        try {
+            filterChain.doFilter(request, response)
+        } finally {
+            // 스레드 풀 오염 방지: 반드시 finally에서 정리
+            RequestTraceContext.clear()
+            MDC.remove(&quot;traceId&quot;)
+        }
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;3) &lt;code&gt;@Async&lt;/code&gt; 컨텍스트 전파(&lt;code&gt;TaskDecorator&lt;/code&gt;)와 &lt;code&gt;@Scheduled&lt;/code&gt; 풀 크기&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@Async&lt;/code&gt;&lt;/strong&gt;: &lt;code&gt;BeanPostProcessor&lt;/code&gt;(미시 ⑥단계)가 만든 프록시가 호출을 가로채 &lt;code&gt;TaskExecutor&lt;/code&gt; 스레드 풀에 넘김. 스레드가 바뀌기 때문에 &lt;strong&gt;&lt;code&gt;MDC&lt;/code&gt;·&lt;code&gt;SecurityContext&lt;/code&gt;·트랜잭션이 자동으로 따라가지 않음.&lt;/strong&gt; 로그 추적 ID 등을 유지하려면 &lt;code&gt;TaskDecorator&lt;/code&gt;를 붙여줘야 함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@Scheduled&lt;/code&gt;&lt;/strong&gt;: 거시 &lt;code&gt;5-5단계(SmartLifecycle.start)&lt;/code&gt;에서 구동됨. 기본 스레드 풀이 **단일 스레드(&lt;code&gt;size=1&lt;/code&gt;)**라 작업 하나가 밀리면 다른 스케줄까지 같이 막힘. 운영에선 &lt;code&gt;ThreadPoolTaskScheduler&lt;/code&gt;로 풀 크기를 넉넉히 지정해 두는 게 좋더라.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;pre&gt;&lt;code&gt;private fun contextPropagatingDecorator(): TaskDecorator = TaskDecorator { runnable -&amp;gt;
+    val callerMdc = MDC.getCopyOfContextMap()
+    val callerTraceId = RequestTraceContext.get()
+    Runnable {
+        val previousMdc = MDC.getCopyOfContextMap()
+        val previousTraceId = RequestTraceContext.get()
+        try {
+            if (callerMdc != null) MDC.setContextMap(callerMdc) else MDC.clear()
+            if (callerTraceId != null) RequestTraceContext.set(callerTraceId) else RequestTraceContext.clear()
+            runnable.run()
+        } finally {
+            if (previousMdc != null) MDC.setContextMap(previousMdc) else MDC.clear()
+            if (previousTraceId != null) RequestTraceContext.set(previousTraceId) else RequestTraceContext.clear()
+        }
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;5. 목적별 확장 포인트 치트시트&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;하고 싶은 일&lt;/th&gt;
+&lt;th&gt;권장 위치&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;HTTP 원시 요청/응답 래핑, 보안, Trace ID(MDC)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;OncePerRequestFilter&lt;/code&gt; / Spring Security &lt;code&gt;Filter&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;컨트롤러 어노테이션 기반 권한·API 감사 로그&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;HandlerInterceptor&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;요청 DTO 변환·커스텀 파라미터 주입&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;HandlerMethodArgumentResolver&lt;/code&gt; / &lt;code&gt;HttpMessageConverter&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;트랜잭션, 캐시, 분산 락, 실행 시간 측정&lt;/td&gt;
+&lt;td&gt;AOP (&lt;code&gt;@Aspect&lt;/code&gt;, &lt;code&gt;@Transactional&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;MVC~도메인 공통 예외 응답 포맷 통일&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@RestControllerAdvice&lt;/code&gt; + &lt;code&gt;@ExceptionHandler&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;DB 커밋 확정 후 외부 API·메시지 발행&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;@TransactionalEventListener(AFTER_COMMIT)&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@Async&lt;/code&gt; 스레드로 MDC·커스텀 컨텍스트 전파&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;TaskDecorator&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;hr /&gt;
+&lt;p&gt;거시적 부팅 흐름 → 단일 빈 미시적 생명주기 → HTTP 요청 파이프라인까지 3편 다 엮어 두니. 이제 스프링 부트에서 &quot;내 코드가 지금 어느 레이어, 어느 스레드, 어느 프록시 안팎에서 돌고 있나.?&quot;가 훨씬 선명하게 보이는 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Spring Boot 단일 빈(Bean)의 미시적 생명주기 정리 (생성·초기화·AOP 프록시·소멸까지)</title><link>https://karyurid.github.io/posts/spring-boot-bean-micro-lifecycle/</link><guid isPermaLink="true">https://karyurid.github.io/posts/spring-boot-bean-micro-lifecycle/</guid><description>ApplicationContext.refresh()의 5-3단계 내부를 확대해 단일 빈의 인스턴스화, 의존성 주입, Aware, BeanPostProcessor, @PostConstruct, AOP 프록시 교체, SmartInitializingSingleton, 소멸 콜백 순서와 실무 함정까지 정리한 글.</description><pubDate>Thu, 24 Dec 2026 01:05:00 GMT</pubDate><content:encoded>&lt;p&gt;앞선 [[spring-boot-macro-lifecycle/index|Spring Boot 거시적 생명주기 정리]]에서 &lt;code&gt;refresh()&lt;/code&gt;까지 큰 그림을 훑어봤다면. 이번엔 그 안쪽의 **&lt;code&gt;5-3단계(finishBeanFactoryInitialization)&lt;/code&gt;**를 현미경으로 들여다볼 차례임.&lt;/p&gt;
+&lt;p&gt;싱글턴 빈 하나가 태어나서 죽을 때까지 어떤 콜백들을 거치는지 알아두면. &quot;&lt;code&gt;@PostConstruct&lt;/code&gt; 안에서 &lt;code&gt;@Transactional&lt;/code&gt; 걸었는데 왜 롤백이 안 되지.?&quot; 라든가. &quot;Kotlin 프록시 빈 프로퍼티를 읽었는데 왜 값이 비어 있지.?&quot; 같은 골치 아픈 버그들이 바로 설명되더라.&lt;/p&gt;
+&lt;h2&gt;1. 단일 빈 미시적 생명주기 전체 흐름 (①~⑧단계)&lt;/h2&gt;
+&lt;p&gt;컨테이너가 빈 1개를 생성하고 파괴할 때 내부적으로 아래 8단계를 순서대로 밟음.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./spring-bean-micro-lifecycle.svg&quot; alt=&quot;Spring Boot 단일 빈 미시적 생명주기 1단계부터 8단계 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;큰 덩어리 3개로만 끊어 읽으면 훨씬 머리에 잘 들어옴.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;탄생 · 주입 (①~③)&lt;/strong&gt;: 생성자로 객체 찍어내고. 프로퍼티/&lt;code&gt;@Value&lt;/code&gt; 주입한 뒤. &lt;code&gt;Aware&lt;/code&gt; 인터페이스로 컨테이너 정보 전달받음.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;초기화 · AOP 프록시 (④~⑦)&lt;/strong&gt;: &lt;code&gt;BeanPostProcessor&lt;/code&gt; 전/후 콜백 사이에서 초기화가 돌고. &lt;strong&gt;⑥단계에서 원본 객체가 AOP 프록시로 교체됨.&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;런타임 · 소멸 (⑧)&lt;/strong&gt;: 요청 처리에 투입됐다가. 종료 시 &lt;code&gt;ContextClosedEvent&lt;/code&gt; → &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; 이후 의존성 역순으로 소멸 콜백 실행.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;2. 단계별 핵심 포인트&lt;/h2&gt;
+&lt;h3&gt;①~③단계: 인스턴스화, 의존성 주입, Aware 콜백&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;① 인스턴스화 (Instantiation)&lt;/strong&gt;: 생성자가 호출되고 생성자 의존성 주입(Constructor Injection)이 끝남. 이 시점엔 아직 순수 원본 객체만 힙에 올라간 상태임.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;② 프로퍼티 주입 (Populate Properties)&lt;/strong&gt;: &lt;code&gt;@Autowired&lt;/code&gt; 필드·세터 주입과 &lt;code&gt;@Value(&quot;${...}&quot;)&lt;/code&gt; 바인딩이 처리됨. (앞선 &lt;code&gt;Environment&lt;/code&gt; 준비 단계에서 읽어둔 설정값이 여기서 꽂힘.)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;③ Aware 인터페이스 콜백&lt;/strong&gt;: 컨테이너 내부 정보가 필요한 빈에게 &lt;code&gt;BeanNameAware&lt;/code&gt; → &lt;code&gt;BeanFactoryAware&lt;/code&gt; → &lt;code&gt;ApplicationContextAware&lt;/code&gt; 순서로 콜백을 넘겨줌.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;④~⑤단계: &lt;code&gt;BeanPostProcessor&lt;/code&gt;(전)와 초기화 콜백 3종&lt;/h3&gt;
+&lt;p&gt;④단계 &lt;code&gt;postProcessBeforeInitialization()&lt;/code&gt;부터 슬슬 중요해짐.
+우리가 평소 쓰는 &lt;strong&gt;&lt;code&gt;@PostConstruct&lt;/code&gt;도 사실 &lt;code&gt;CommonAnnotationBeanPostProcessor&lt;/code&gt;가 이 시점에 가로채서 호출해 주는 것&lt;/strong&gt;이더라.&lt;/p&gt;
+&lt;p&gt;초기화 콜백이 셋 다 붙어 있으면 아래 순서로 돎.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;⑤-1. &lt;code&gt;@PostConstruct&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;⑤-2. &lt;code&gt;InitializingBean.afterPropertiesSet()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;⑤-3. &lt;code&gt;@Bean(initMethod = &quot;...&quot;)&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;Spring Boot 4.1&lt;/code&gt; 기준으로도 &lt;code&gt;BeanPostProcessor.before&lt;/code&gt; → &lt;code&gt;@PostConstruct&lt;/code&gt; → &lt;code&gt;InitializingBean&lt;/code&gt; → &lt;code&gt;initMethod&lt;/code&gt; → &lt;code&gt;BeanPostProcessor.after&lt;/code&gt; 순서가 정확히 찍히는 걸 확인함. 다만 &lt;strong&gt;&lt;code&gt;BeanPostProcessor&lt;/code&gt;의 &lt;code&gt;Ordered&lt;/code&gt; 우선순위&lt;/strong&gt;에 따라 커스텀 &lt;code&gt;postProcessBeforeInitialization&lt;/code&gt;과 &lt;code&gt;@PostConstruct&lt;/code&gt;의 상대 순서는 달라질 수 있음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;⑥단계: &lt;code&gt;BeanPostProcessor&lt;/code&gt;(후) — AOP 프록시가 태어나는 시점&lt;/h3&gt;
+&lt;p&gt;여기가 단일 빈 생명주기에서 제일 중요한 하이라이트임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;postProcessAfterInitialization()&lt;/code&gt;&lt;/strong&gt; 안에서 &lt;code&gt;AnnotationAwareAspectJAutoProxyCreator&lt;/code&gt;가 돎.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;@Transactional&lt;/code&gt;, &lt;code&gt;@Async&lt;/code&gt;, &lt;code&gt;@Cacheable&lt;/code&gt;, &lt;code&gt;@Validated&lt;/code&gt;, 커스텀 &lt;code&gt;@Aspect&lt;/code&gt;가 붙은 빈은 &lt;strong&gt;이 순간 원본 객체 대신 CGLIB / JDK 동적 프록시 객체로 교체됨.&lt;/strong&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;실제로 &lt;code&gt;Ordered.LOWEST_PRECEDENCE&lt;/code&gt;를 건 &lt;code&gt;BeanPostProcessor&lt;/code&gt;를 붙여보면. &lt;code&gt;before&lt;/code&gt;와 &lt;code&gt;after&lt;/code&gt; 사이에서 빈의 정체가 바뀌는 걸 눈으로 바로 볼 수 있음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Component
+class ProxyCheckBeanPostProcessor : BeanPostProcessor, Ordered {
+    override fun getOrder(): Int = Ordered.LOWEST_PRECEDENCE
+
+    override fun postProcessBeforeInitialization(bean: Any, beanName: String): Any {
+        if (beanName == &quot;orderService&quot;) {
+            // 초기화 전: 원본 객체 (isAopProxy = false)
+            logger.info(&quot;before: {}, isAopProxy={}&quot;, bean::class.java.simpleName, AopUtils.isAopProxy(bean))
+        }
+        return bean
+    }
+
+    override fun postProcessAfterInitialization(bean: Any, beanName: String): Any {
+        if (beanName == &quot;orderService&quot;) {
+            // 초기화 후: 프록시로 교체됨 (isAopProxy = true)
+            logger.info(&quot;after: {}, isAopProxy={}&quot;, bean::class.java.simpleName, AopUtils.isAopProxy(bean))
+        }
+        return bean
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;⑦~⑧단계: &lt;code&gt;SmartInitializingSingleton&lt;/code&gt;과 소멸 콜백&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;⑦ &lt;code&gt;SmartInitializingSingleton.afterSingletonsInstantiated()&lt;/code&gt;&lt;/strong&gt;: 모든 싱글턴 빈과 &lt;strong&gt;프록시 생성까지 다 끝난 직후&lt;/strong&gt; 딱 1회 호출됨. 다른 싱글턴 빈의 프록시가 100% 준비된 상태를 전제로 후처리를 걸 때 딱 맞는 자리임.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;⑧ 소멸 콜백 (7단계 &lt;code&gt;doClose()&lt;/code&gt; 내부)&lt;/strong&gt;: 종료 시그널이 오면 &lt;code&gt;ContextClosedEvent&lt;/code&gt; 발행 → &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; 이후, &lt;strong&gt;의존성 역순&lt;/strong&gt;(도메인 빈 → &lt;code&gt;EntityManagerFactory&lt;/code&gt; → &lt;code&gt;HikariDataSource&lt;/code&gt;)으로 아래 순서대로 정리됨.
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;⑧-1. &lt;code&gt;@PreDestroy&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;⑧-2. &lt;code&gt;DisposableBean.destroy()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;⑧-3. &lt;code&gt;@Bean(destroyMethod = &quot;...&quot;)&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;3. 실무에서 진짜 자주 밟는 함정 3가지&lt;/h2&gt;
+&lt;h3&gt;1) &lt;code&gt;@PostConstruct&lt;/code&gt; 안에서 &lt;code&gt;@Transactional&lt;/code&gt;이 안 먹는 이유&lt;/h3&gt;
+&lt;p&gt;⑤-1단계(&lt;code&gt;@PostConstruct&lt;/code&gt;)가 실행될 때는 아직 &lt;strong&gt;⑥단계(AOP 프록시 생성) 전&lt;/strong&gt;임.
+그니까 &lt;code&gt;@PostConstruct&lt;/code&gt; 메서드에 &lt;code&gt;@Transactional&lt;/code&gt;을 붙여놓든. 내부에서 트랜잭션 메서드를 호출하든. 트랜잭션 인터셉터 자체가 아직 안 씌워져 있어서 아예 무시돼 버림.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Service
+class SampleService {
+    @PostConstruct
+    fun init() {
+        // 아직 프록시가 만들어지기 전이라 false가 찍힘
+        val txActive = isTxActive()
+        logger.info(&quot;@PostConstruct txActive={}&quot;, txActive)
+    }
+
+    @Transactional
+    fun isTxActive(): Boolean =
+        TransactionSynchronizationManager.isActualTransactionActive()
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;기동이 끝난 뒤 이 빈을 다른 빈에서 주입받아 확인해 보면 결과가 아래처럼 딱 갈림.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;AopUtils.isAopProxy(sampleService)&lt;/code&gt; → &lt;code&gt;true&lt;/code&gt; (기동 완료 시점엔 이미 프록시로 감싸져 있음)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;@PostConstruct&lt;/code&gt; 시점 &lt;code&gt;isTxActive()&lt;/code&gt; → &lt;code&gt;false&lt;/code&gt; (프록시 생성 전이라 트랜잭션 미적용)&lt;/li&gt;
+&lt;li&gt;런타임 외부 호출 &lt;code&gt;sampleService.isTxActive()&lt;/code&gt; → &lt;code&gt;true&lt;/code&gt; (프록시를 경유하므로 트랜잭션 정상 적용)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+기동 직후 트랜잭션이 필요한 초기 데이터 시딩 같은 작업은 &lt;code&gt;@PostConstruct&lt;/code&gt; 말고 &lt;strong&gt;&lt;code&gt;ApplicationRunner&lt;/code&gt;&lt;/strong&gt; 또는 **&lt;code&gt;@EventListener(ApplicationReadyEvent::class)&lt;/code&gt;**에서 호출해야 프록시를 정상적으로 타고 트랜잭션이 열림.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;2) Kotlin CGLIB 프록시에서 &lt;code&gt;final&lt;/code&gt; 프로퍼티가 미초기화 값을 읽는 문제&lt;/h3&gt;
+&lt;p&gt;Kotlin은 클래스랑 프로퍼티, 메서드가 **기본 &lt;code&gt;final&lt;/code&gt;**이잖아.
+&lt;code&gt;@Configuration&lt;/code&gt;/&lt;code&gt;@Service&lt;/code&gt; 쪽엔 보통 &lt;code&gt;kotlin-spring&lt;/code&gt; 플러그인이 &lt;code&gt;open&lt;/code&gt;을 붙여주지만. &lt;code&gt;@Bean&lt;/code&gt; 메서드로 직접 등록하는 일반 클래스나 커스텀 프로퍼티는 &lt;code&gt;open&lt;/code&gt;을 빼먹기 쉬움.&lt;/p&gt;
+&lt;p&gt;CGLIB 프록시는 원본 클래스를 &lt;strong&gt;상속&lt;/strong&gt;해서 만드는데. 프로퍼티에 &lt;code&gt;open&lt;/code&gt;이 안 붙어 있으면 프록시가 getter를 오버라이드하지 못함. 그래서 외부에서 프록시 객체를 통해 &lt;code&gt;bean.serviceName&lt;/code&gt; 같은 걸 읽으면. 원본 타깃 객체가 아니라 **프록시 객체 자신의 미초기화 필드(&lt;code&gt;null&lt;/code&gt; 또는 기본값)**를 읽어버리는 황당한 일이 터짐. ㅋ&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;open class SampleService {
+    // open을 빼면 CGLIB 프록시 경유 시 초기값/null이 읽힐 수 있음
+    @Volatile
+    open var serviceName: String = &quot;unknown&quot;
+        protected set
+
+    @Volatile
+    open var initialized: Boolean = false
+        protected set
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+CGLIB 프록시 대상이 되는 Kotlin 클래스에서 외부에 노출되는 &lt;code&gt;var&lt;/code&gt;/&lt;code&gt;val&lt;/code&gt; 프로퍼티는 꼭 **&lt;code&gt;open&lt;/code&gt;**으로 열어두는 게 안전함. (&lt;code&gt;protected set&lt;/code&gt;만 두고 &lt;code&gt;open&lt;/code&gt; 빼먹었다가 값이 계속 기본값으로 나와서 꽤 헤맸었음..)&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;3) 같은 클래스 내부 호출(Self-Invocation)의 프록시 우회&lt;/h3&gt;
+&lt;p&gt;⑥단계에서 씌운 프록시는 &lt;strong&gt;외부 빈이 프록시 참조를 통해 호출할 때&lt;/strong&gt;만 작동함.
+같은 클래스 안에서 &lt;code&gt;this.someTransactionalMethod()&lt;/code&gt;처럼 직접 호출하면 프록시를 아예 건너뛰어서 &lt;code&gt;@Transactional&lt;/code&gt;, &lt;code&gt;@Async&lt;/code&gt;, &lt;code&gt;@Cacheable&lt;/code&gt;이 전부 무시됨. (클래스 내부 호출에 어노테이션 아무리 붙여도 소용없고. 별도 빈으로 분리하는 게 정석임.)&lt;/p&gt;
+&lt;h2&gt;4. 초기화 · 소멸 훅 선택 치트시트&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;방식&lt;/th&gt;
+&lt;th&gt;실행 시점&lt;/th&gt;
+&lt;th&gt;트랜잭션 가능 여부&lt;/th&gt;
+&lt;th&gt;권장 용도&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@PostConstruct&lt;/code&gt; / &lt;code&gt;@PreDestroy&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;⑤-1 / ⑧-1&lt;/td&gt;
+&lt;td&gt;불가 (&lt;code&gt;@PostConstruct&lt;/code&gt;)&lt;/td&gt;
+&lt;td&gt;스프링 의존성 최소화, 가벼운 초기화·리소스 정리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;InitializingBean&lt;/code&gt; / &lt;code&gt;DisposableBean&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;⑤-2 / ⑧-2&lt;/td&gt;
+&lt;td&gt;불가&lt;/td&gt;
+&lt;td&gt;스프링 프레임워크 내부 연동 클래스&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;@Bean(initMethod / destroyMethod)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;⑤-3 / ⑧-3&lt;/td&gt;
+&lt;td&gt;불가&lt;/td&gt;
+&lt;td&gt;외부 라이브러리 클래스를 빈으로 등록할 때&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;SmartInitializingSingleton&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;⑦ (모든 빈·프록시 완성 직후)&lt;/td&gt;
+&lt;td&gt;조건부 (직접 호출 시)&lt;/td&gt;
+&lt;td&gt;모든 싱글턴 프록시가 준비된 뒤 1회 후처리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;ApplicationRunner&lt;/code&gt; / &lt;code&gt;ApplicationReadyEvent&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;거시 6단계 (기동 완료 후)&lt;/td&gt;
+&lt;td&gt;가능&lt;/td&gt;
+&lt;td&gt;초기 데이터 시딩, 기동 직후 DB 작업, 배치 시작&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;빈이 어떻게 만들어지고 프록시로 바뀌는지 감이 잡혔으면. 이제 실제 요청이 들어왔을 때 이 프록시를 통과해서 DB랑 응답까지 가는 [[spring-boot-http-request-pipeline/index|HTTP 요청 처리 파이프라인]]을 이어서 보면 딱 퍼즐이 맞춰짐. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Spring Boot META-INF/spring.factories 사용법 정리 (AutoConfiguration.imports와의 차이까지)</title><link>https://karyurid.github.io/posts/spring-factories-and-boot-hooks/</link><guid isPermaLink="true">https://karyurid.github.io/posts/spring-factories-and-boot-hooks/</guid><description>@ComponentScan 이전 단계에서 동작하는 EnvironmentPostProcessor·ApplicationContextInitializer·초기 ApplicationListener를 META-INF/spring.factories로 등록하는 방법과 Spring Boot 3·4의 AutoConfiguration.imports 차이를 정리한 글.</description><pubDate>Wed, 23 Dec 2026 13:36:00 GMT</pubDate><content:encoded>&lt;p&gt;Spring Boot 생명주기 정리하다 보면 &lt;code&gt;META-INF/spring.factories&lt;/code&gt;가 은근 자주 나오는데. 처음 보면 &quot;이건 또 어디에 두는 파일이지.?&quot; 싶더라.
+거창한 설정은 아니고. 한 줄로 요약하면 **&quot;&lt;code&gt;@ComponentScan&lt;/code&gt;이 돌기도 전에 스프링이 먼저 찾아서 실행할 클래스 목록을 적어두는 등록부&quot;**임.&lt;/p&gt;
+&lt;p&gt;특히 Spring Boot 3·4부터는 &lt;code&gt;AutoConfiguration.imports&lt;/code&gt;랑 역할이 갈려 있어서 같이 헷갈리기 쉬운데. 이번에 깔끔하게 한 장으로 정리해 둠.&lt;/p&gt;
+&lt;h2&gt;1. 왜 &lt;code&gt;@Component&lt;/code&gt;가 아니라 &lt;code&gt;spring.factories&lt;/code&gt;를 쓰나.?&lt;/h2&gt;
+&lt;p&gt;평소엔 클래스에 &lt;code&gt;@Component&lt;/code&gt;만 붙이면 스프링이 알아서 찾아서 빈으로 만들어줌.
+근데 부팅 초기에 도는 아래 훅들은 타이밍이 아예 다름.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt; (1단계)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;EnvironmentPostProcessor&lt;/code&gt; (2단계)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;ApplicationContextInitializer&lt;/code&gt; (4단계)&lt;/li&gt;
+&lt;li&gt;초기 &lt;code&gt;ApplicationListener&lt;/code&gt; (&lt;code&gt;Starting&lt;/code&gt;, &lt;code&gt;EnvironmentPrepared&lt;/code&gt;, &lt;code&gt;ContextInitialized&lt;/code&gt;, &lt;code&gt;Prepared&lt;/code&gt;)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;이 시점에는 &lt;strong&gt;아직 컨테이너가 &lt;code&gt;refresh()&lt;/code&gt;도 안 했고 &lt;code&gt;@ComponentScan&lt;/code&gt;도 돌기 전&lt;/strong&gt;이라. &lt;code&gt;@Component&lt;/code&gt;를 붙여놔도 스프링이 존재 자체를 모름.&lt;/p&gt;
+&lt;p&gt;그래서 Spring Boot는 부팅 직후 &lt;code&gt;SpringFactoriesLoader&lt;/code&gt;로 클래스패스(&lt;code&gt;src/main/resources&lt;/code&gt; + 모든 의존 JAR) 안의 &lt;strong&gt;&lt;code&gt;META-INF/spring.factories&lt;/code&gt;&lt;/strong&gt; 파일을 먼저 훑어서. 거기 적힌 클래스를 리플렉션으로 바로 생성해 실행함.&lt;/p&gt;
+&lt;h2&gt;2. 파일 위치와 작성 문법&lt;/h2&gt;
+&lt;p&gt;파일은 리소스 폴더 아래 딱 이 경로에 두면 됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;src/main/resources/META-INF/spring.factories
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;안쪽은 일반 &lt;code&gt;.properties&lt;/code&gt; 형식(&lt;code&gt;인터페이스_풀네임=구현클래스_풀네임&lt;/code&gt;)임.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;org.springframework.boot.bootstrap.BootstrapRegistryInitializer=com.example.boot.SampleBootstrapRegistryInitializer
+org.springframework.boot.EnvironmentPostProcessor=com.example.boot.SampleEnvironmentPostProcessor
+org.springframework.context.ApplicationContextInitializer=com.example.boot.SampleContextInitializer
+org.springframework.context.ApplicationListener=com.example.boot.SampleApplicationListener
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+Spring Boot 4.1 기준 &lt;code&gt;EnvironmentPostProcessor&lt;/code&gt; 키는 구 패키지(&lt;code&gt;org.springframework.boot.env.*&lt;/code&gt;, deprecated)가 아니라 **&lt;code&gt;org.springframework.boot.EnvironmentPostProcessor&lt;/code&gt;**를 써야 함. &lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt;도 &lt;code&gt;org.springframework.boot.bootstrap.*&lt;/code&gt; 패키지임.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;같은 인터페이스에 여러 개 등록하기&lt;/h3&gt;
+&lt;p&gt;쉼표(&lt;code&gt;,&lt;/code&gt;)로 이어 적고 줄바꿈할 때 역슬래시(&lt;code&gt;\&lt;/code&gt;)만 붙이면 됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;org.springframework.context.ApplicationListener=\
+  com.example.boot.FirstLifecycleListener,\
+  com.example.boot.SecondLifecycleListener
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;3. 구현 클래스 작성할 때 주의할 2가지&lt;/h2&gt;
+&lt;p&gt;이 파일에 등록하는 클래스는 일반 스프링 빈이랑 생성 방식이 달라서 딱 두 가지는 꼭 챙겨야 함.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;기본 생성자(파라미터 없는 생성자) 필수&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;SpringFactoriesLoader&lt;/code&gt;가 의존성 주입 없이 리플렉션으로 직접 인스턴스를 만듦.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@Component&lt;/code&gt; · &lt;code&gt;@Autowired&lt;/code&gt; 사용 불가&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;아직 빈 컨테이너가 준비되기 전이라 다른 스프링 빈을 주입받을 수 없음.&lt;/li&gt;
+&lt;li&gt;구현 클래스에 &lt;code&gt;@Component&lt;/code&gt;를 안 붙이는 게 정상임. (오히려 붙이면 나중에 중복 등록돼서 헷갈릴 수 있음. ㅋ)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;pre&gt;&lt;code&gt;// @Component 없이 기본 생성자만 둔 예시
+class SampleContextInitializer : ApplicationContextInitializer&amp;lt;ConfigurableApplicationContext&amp;gt; {
+    override fun initialize(applicationContext: ConfigurableApplicationContext) {
+        val env = applicationContext.environment
+        // refresh() 직전이라 YAML 조회 가능, DataSource 빈은 아직 0개
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;4. &lt;code&gt;spring.factories&lt;/code&gt; vs 코드 직접 등록&lt;/h2&gt;
+&lt;p&gt;둘 다 잘 동작하는데 언제 어떤 걸 쓰면 좋을지만 구분해 두면 편함.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;META-INF/spring.factories&lt;/code&gt; 자동 등록&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;main()&lt;/code&gt;뿐 아니라 &lt;code&gt;@SpringBootTest&lt;/code&gt; 같은 모든 테스트에도 자동으로 붙음.&lt;/li&gt;
+&lt;li&gt;여러 앱·모듈이 공통으로 써야 하는 부트스트랩 훅을 라이브러리처럼 제공할 때 잘 맞음.&lt;/li&gt;
+&lt;li&gt;다만 DB가 필요 없는 순수 슬라이스 테스트에서도 의도치 않게 같이 실행될 수 있어서 주의해야 함.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;코드 직접 등록 (&lt;code&gt;addInitializers&lt;/code&gt; / &lt;code&gt;addListeners&lt;/code&gt;)&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;특정 앱이나 특정 테스트에만 선택적으로 걸 수 있음.&lt;/li&gt;
+&lt;li&gt;진입점 코드에 의도가 그대로 드러나서 나중에 볼 때 훨씬 투명하더라.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;pre&gt;&lt;code&gt;// 애플리케이션 진입점
+runApplication&amp;lt;MyApplication&amp;gt;(*args) {
+    addInitializers(SampleContextInitializer())
+    addListeners(SampleApplicationListener())
+}
+
+// 통합 테스트 (main()을 거치지 않으므로 따로 지정)
+@SpringBootTest
+@ContextConfiguration(initializers = [SampleContextInitializer::class])
+class MyIntegrationTest
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;(개인적으로는 부팅 전 공통 로깅·라이브러리는 &lt;code&gt;spring.factories&lt;/code&gt;, 임베디드 DB 같은 무거운 인프라는 명시적 등록 쪽이 마음 편하더라. ㅎ)&lt;/p&gt;
+&lt;h2&gt;5. &lt;code&gt;AutoConfiguration.imports&lt;/code&gt;랑은 뭐가 다른가.?&lt;/h2&gt;
+&lt;p&gt;예전 Spring Boot 2.x 시절에는 자동 설정(&lt;code&gt;EnableAutoConfiguration&lt;/code&gt;)까지 전부 &lt;code&gt;spring.factories&lt;/code&gt;에 몰아넣었는데. &lt;strong&gt;Spring Boot 3.0부터 자동 설정만 별도 파일로 분리&lt;/strong&gt;됐음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;META-INF/spring.factories&lt;/code&gt;&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;용도&lt;/strong&gt;: 부팅 초기 훅 (&lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt;, &lt;code&gt;EnvironmentPostProcessor&lt;/code&gt;, &lt;code&gt;ApplicationContextInitializer&lt;/code&gt;, 초기 &lt;code&gt;ApplicationListener&lt;/code&gt;)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;형식&lt;/strong&gt;: &lt;code&gt;키=값&lt;/code&gt; (&lt;code&gt;.properties&lt;/code&gt; 형식)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports&lt;/code&gt;&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;용도&lt;/strong&gt;: &lt;code&gt;@AutoConfiguration&lt;/code&gt;으로 작성한 자동 설정 빈 등록 (Spring Boot 3.x / 4.x)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;형식&lt;/strong&gt;: 키 없이 클래스 풀네임을 한 줄에 하나씩 나열&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;pre&gt;&lt;code&gt;# src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+com.example.common.TimeAutoConfiguration
+com.example.common.LoggingAutoConfiguration
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;언제 읽히고 언제 생성되나.?&lt;/h3&gt;
+&lt;p&gt;둘은 단순히 파일만 나뉜 게 아니라 **&quot;&lt;code&gt;refresh()&lt;/code&gt; 전이냐, 안이냐&quot;**로 생성 시점 자체가 완전히 갈림.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;META-INF/spring.factories&lt;/code&gt;&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;로딩·생성 시점&lt;/strong&gt;: &lt;strong&gt;&lt;code&gt;1~2단계&lt;/code&gt;&lt;/strong&gt; (&lt;code&gt;refresh()&lt;/code&gt; 이전, &lt;code&gt;SpringFactoriesLoader&lt;/code&gt;가 리플렉션으로 직접 &lt;code&gt;new&lt;/code&gt;)
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt; · &lt;code&gt;ApplicationListener&lt;/code&gt; · &lt;code&gt;ApplicationContextInitializer&lt;/code&gt; → &lt;code&gt;1단계&lt;/code&gt; &lt;code&gt;new SpringApplication()&lt;/code&gt; 생성자에서 미리 생성 (실행 시점만 1단계 / 1단계~ / 4단계로 다름)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;EnvironmentPostProcessor&lt;/code&gt; → &lt;code&gt;2단계&lt;/code&gt; &lt;code&gt;ApplicationEnvironmentPreparedEvent&lt;/code&gt; 시점에 생성 후 바로 실행&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;정체&lt;/strong&gt;: 스프링 빈이 &lt;strong&gt;아님&lt;/strong&gt; → &lt;code&gt;@Autowired&lt;/code&gt;, &lt;code&gt;@Value&lt;/code&gt;, &lt;code&gt;@ConditionalOn*&lt;/code&gt; 사용 불가, 기본 생성자 필수&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;AutoConfiguration.imports&lt;/code&gt;&lt;/strong&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;로딩 시점&lt;/strong&gt;: &lt;strong&gt;&lt;code&gt;5-1단계&lt;/code&gt;&lt;/strong&gt; (&lt;code&gt;refresh()&lt;/code&gt; 내부 &lt;code&gt;ConfigurationClassPostProcessor&lt;/code&gt;가 &lt;code&gt;@EnableAutoConfiguration&lt;/code&gt; 처리할 때 읽고, &lt;code&gt;@ConditionalOn*&lt;/code&gt; 통과한 것만 &lt;code&gt;BeanDefinition&lt;/code&gt; 설계도 등록)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;객체 생성 시점&lt;/strong&gt;: &lt;strong&gt;&lt;code&gt;5-3단계&lt;/code&gt;&lt;/strong&gt; (&lt;code&gt;finishBeanFactoryInitialization()&lt;/code&gt;에서 진짜 스프링 빈으로 생성)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;정체&lt;/strong&gt;: &lt;strong&gt;진짜 스프링 빈&lt;/strong&gt; → &lt;code&gt;@ConditionalOnClass&lt;/code&gt;, &lt;code&gt;@ConditionalOnMissingBean&lt;/code&gt;, &lt;code&gt;@Value&lt;/code&gt;, &lt;code&gt;@Autowired&lt;/code&gt; 전부 사용 가능&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;정리하면 &lt;strong&gt;컨테이너 초기화 전 리플렉션 훅은 &lt;code&gt;spring.factories&lt;/code&gt;, &lt;code&gt;refresh()&lt;/code&gt; 안에서 조건 평가까지 타는 자동 설정 빈은 &lt;code&gt;AutoConfiguration.imports&lt;/code&gt;&lt;/strong&gt; 이렇게 기억하면 시점까지 한 번에 안 헷갈림.&lt;/p&gt;
+</content:encoded></item><item><title>Spring Boot 거시적 생명주기 정리 (부팅부터 refresh, Graceful Shutdown까지)</title><link>https://karyurid.github.io/posts/spring-boot-macro-lifecycle/</link><guid isPermaLink="true">https://karyurid.github.io/posts/spring-boot-macro-lifecycle/</guid><description>SpringApplication.run() 호출부터 Environment 준비, ApplicationContextInitializer, refresh(), 기동 완료 이벤트, Graceful Shutdown까지 Spring Boot 전체 부팅·종료 흐름을 큰 그림 위주로 정리한 글.</description><pubDate>Wed, 23 Dec 2026 13:18:00 GMT</pubDate><content:encoded>&lt;p&gt;Spring Boot로 서버 띄우다 보면 설정이 왜 안 먹는지. 어떤 타이밍에 DB URL을 꽂아야 하는지. 종료할 때 뭐가 먼저 내려가는지 헷갈릴 때가 종종 있더라.
+빈 하나하나의 콜백이나 &lt;code&gt;Filter&lt;/code&gt;/&lt;code&gt;Interceptor&lt;/code&gt; 요청 파이프라인까지 한 번에 외우려 들면 금방 과부하 오고.. 일단 &lt;strong&gt;부팅 → &lt;code&gt;refresh()&lt;/code&gt; → 트래픽 개방 → Graceful Shutdown&lt;/strong&gt;으로 이어지는 &lt;strong&gt;큰 그림&lt;/strong&gt;부터 머리에 넣어두는 게 훨씬 잘 정리됨.&lt;/p&gt;
+&lt;p&gt;그래서 이번 글은 &lt;strong&gt;거시적 생명주기&lt;/strong&gt;만 딱 끊어서 정리해 둠. ([[spring-boot-bean-micro-lifecycle/index|단일 빈의 미시적 생명주기]]랑 [[spring-boot-http-request-pipeline/index|HTTP 요청 파이프라인]]은 같은 시리즈 다음 글들로 따로 빼뒀음. ㅎ)&lt;/p&gt;
+&lt;h2&gt;1. 전체 거시적 흐름도 (1~7단계)&lt;/h2&gt;
+&lt;p&gt;&lt;code&gt;SpringApplication.run()&lt;/code&gt;(Kotlin이면 &lt;code&gt;runApplication&amp;lt;App&amp;gt;(*args)&lt;/code&gt;)이 호출되면 서버는 크게 7단계를 거쳐 뜨고 내려감.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./spring-boot-macro-lifecycle.svg&quot; alt=&quot;Spring Boot 거시적 생명주기 1단계부터 7단계 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;큰 덩어리 4개로만 끊어 읽으면 훨씬 편함.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;부팅 준비 (1~4단계)&lt;/strong&gt;: &lt;code&gt;Environment&lt;/code&gt; 읽고 빈 컨테이너만 만든 직후 &lt;code&gt;ApplicationContextInitializer&lt;/code&gt; 실행.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;컨테이너 초기화 (5단계)&lt;/strong&gt;: &lt;code&gt;AbstractApplicationContext.refresh()&lt;/code&gt; 안에서 설계도 로딩 → 빈/프록시 생성 → 웹 서버 바인딩 → 백그라운드 구동.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;기동 완료 · 런타임 (6단계)&lt;/strong&gt;: Runner 실행 및 K8s Liveness/Readiness Probe 통과 후 실제 요청 처리 시작.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Graceful Shutdown (7단계)&lt;/strong&gt;: 트래픽 차단 후 &lt;code&gt;ContextClosedEvent&lt;/code&gt; → &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; → 빈 역순 소멸 → &lt;code&gt;ShutdownHook&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;이 그림만 머리에 있으면 &quot;이 코드는 어느 시점에 끼어들어야 하나.?&quot; 같은 고민이 확 줄어들더라.&lt;/p&gt;
+&lt;h2&gt;2. 구간별 핵심 포인트&lt;/h2&gt;
+&lt;h3&gt;1~2단계: 컨테이너가 생기기도 전&lt;/h3&gt;
+&lt;p&gt;아직 &lt;code&gt;ApplicationContext&lt;/code&gt; 객체조차 없는 구간임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt; (1단계): 가장 이른 부트스트랩 의존성을 등록할 때 씀.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;EnvironmentPostProcessor&lt;/code&gt; (2단계): &lt;code&gt;application.yml&lt;/code&gt; 바깥의 커스텀 설정 파일을 읽거나. 암호화된 프로퍼티를 복호화하거나. 외부 Vault 값을 &lt;code&gt;PropertySources&lt;/code&gt;에 붙일 때 딱 맞는 자리임.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Environment&lt;/code&gt;는 여러 출처를 &lt;strong&gt;우선순위 목록&lt;/strong&gt;으로 들고 있고. 앞에서부터 찾다가 처음 걸리는 값을 돌려줌.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+Spring Boot 4.1 기준 &lt;code&gt;org.springframework.boot.env.EnvironmentPostProcessor&lt;/code&gt;는 deprecated이고. &lt;code&gt;org.springframework.boot.EnvironmentPostProcessor&lt;/code&gt;를 써야 함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;3~4단계: &lt;code&gt;ApplicationContextInitializer&lt;/code&gt;가 골든타임인 이유&lt;/h3&gt;
+&lt;p&gt;&quot;임베디드 DB나 Testcontainers 같은 걸 코드로 띄워서 &lt;code&gt;spring.datasource.url&lt;/code&gt;을 넣어주고 싶은데. 어디서 해야 하지.?&quot;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@PostConstruct&lt;/code&gt;나 &lt;code&gt;ApplicationRunner&lt;/code&gt;에서 띄우면?&lt;/strong&gt; 너무 늦음. &lt;code&gt;5-3단계&lt;/code&gt;의 &lt;code&gt;DataSourceAutoConfiguration&lt;/code&gt;이 이미 &lt;code&gt;spring.datasource.url&lt;/code&gt;을 찾다가 부팅 실패해 버림.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;@Bean fun dataSource()&lt;/code&gt;로 직접 만들면?&lt;/strong&gt; 동작은 하는데 &lt;code&gt;hikari.maximum-pool-size&lt;/code&gt;, &lt;code&gt;connection-timeout&lt;/code&gt; 같은 YAML 자동 바인딩을 죄다 손으로 다시 짜야 함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;ApplicationContextInitializer&lt;/code&gt;에서 하면?&lt;/strong&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;application.yml&lt;/code&gt;과 환경변수가 &lt;strong&gt;이미 읽혀 있어서&lt;/strong&gt; 외부 DB 주소가 이미 들어있는지 먼저 확인할 수 있고.&lt;/li&gt;
+&lt;li&gt;아직 &lt;code&gt;refresh()&lt;/code&gt; &lt;strong&gt;직전&lt;/strong&gt;이라 &lt;code&gt;DataSource&lt;/code&gt;/&lt;code&gt;Flyway&lt;/code&gt;/&lt;code&gt;JPA&lt;/code&gt;가 하나도 안 만들어졌음.&lt;/li&gt;
+&lt;li&gt;그래서 &lt;code&gt;env.propertySources.addFirst(MapPropertySource(...))&lt;/code&gt;로 URL 프로퍼티만 슬쩍 꽂아두고 빠지면. 뒤따라오는 Spring Boot 자동 설정이 외부 DB랑 똑같이 알아서 다 돌아가더라.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+&lt;code&gt;META-INF/spring.factories&lt;/code&gt;에 등록하면 모든 앱·테스트에 자동 적용되지만. DB가 필요 없는 슬라이스 테스트에서도 의도치 않게 뜰 수 있음. 명시적으로 &lt;code&gt;addInitializers(...)&lt;/code&gt; / &lt;code&gt;@ContextConfiguration(initializers = [...])&lt;/code&gt;로 거는 쪽이 의도가 훨씬 투명하더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;5단계: &lt;code&gt;AbstractApplicationContext.refresh()&lt;/code&gt; 뼈대 코드&lt;/h3&gt;
+&lt;p&gt;Spring Boot의 심장부 같은 메서드임. (&lt;code&gt;ConfigurableApplicationContext&lt;/code&gt; 인터페이스에 선언돼 있고, 실제 구현은 &lt;code&gt;AbstractApplicationContext&lt;/code&gt;에 있음.)&lt;/p&gt;
+&lt;p&gt;Spring Framework 7.0.x 기준 핵심 흐름만 추리면 딱 이 모양임.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Override
+public void refresh() throws BeansException, IllegalStateException {
+    this.startupShutdownLock.lock();
+    try {
+        // 1. refresh 준비 (시작 시각, active 플래그, 프로퍼티 검증)
+        prepareRefresh();
+
+        // 2. 내부 BeanFactory 획득 및 기본 설정
+        ConfigurableListableBeanFactory beanFactory = obtainFreshBeanFactory();
+        prepareBeanFactory(beanFactory);
+
+        try {
+            postProcessBeanFactory(beanFactory);
+
+            // 3. BeanDefinitionRegistryPostProcessor / BeanFactoryPostProcessor 실행
+            invokeBeanFactoryPostProcessors(beanFactory);
+            // 4. BeanPostProcessor 빈을 일반 빈보다 먼저 생성해 등록
+            registerBeanPostProcessors(beanFactory);
+
+            initMessageSource();
+            initApplicationEventMulticaster();
+
+            // 5. 서브클래스 특수 빈 초기화 (웹 앱에서는 여기서 내장 Tomcat 생성)
+            onRefresh();
+
+            registerListeners();
+
+            // 6. 남은 모든 싱글턴 빈 생성 + DI + AOP 프록시 + SmartInitializingSingleton
+            finishBeanFactoryInitialization(beanFactory);
+
+            // 7. SmartLifecycle.start() + ContextRefreshedEvent 발행
+            finishRefresh();
+        }
+        catch (RuntimeException | Error ex) {
+            // 부팅 중 예외 발생 시 이미 뜬 Lifecycle/빈 정리
+            if (this.lifecycleProcessor != null &amp;amp;&amp;amp; this.lifecycleProcessor.isRunning()) {
+                this.lifecycleProcessor.stop();
+            }
+            destroyBeans();
+            cancelRefresh(ex);
+            throw ex;
+        }
+    }
+    finally {
+        this.startupShutdownLock.unlock();
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;이걸 위 거시적 흐름도랑 나란히 매핑해 보면 깔끔하게 딱 맞아떨어짐.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;5-1 ~ 5-2단계 · &lt;code&gt;invokeBeanFactoryPostProcessors()&lt;/code&gt;&lt;/strong&gt;: &lt;code&gt;@ComponentScan&lt;/code&gt;, &lt;code&gt;AutoConfiguration&lt;/code&gt; 설계도 로딩, &lt;code&gt;${...}&lt;/code&gt; 치환 준비&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-3단계 준비 · &lt;code&gt;registerBeanPostProcessors()&lt;/code&gt;&lt;/strong&gt;: &lt;code&gt;@PostConstruct&lt;/code&gt;, AOP 프록시 등을 처리할 &lt;code&gt;BeanPostProcessor&lt;/code&gt; 선등록&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-4단계 준비 · &lt;code&gt;onRefresh()&lt;/code&gt;&lt;/strong&gt;: 웹 컨텍스트가 내장 Tomcat 인스턴스 생성&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-3단계 · &lt;code&gt;finishBeanFactoryInitialization()&lt;/code&gt;&lt;/strong&gt;: &lt;code&gt;HikariCP&lt;/code&gt; → &lt;code&gt;Flyway&lt;/code&gt; → &lt;code&gt;JPA&lt;/code&gt; → &lt;code&gt;@Service&lt;/code&gt;/&lt;code&gt;@Controller&lt;/code&gt; + 프록시 생성&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-4 ~ 5-6단계 · &lt;code&gt;finishRefresh()&lt;/code&gt;&lt;/strong&gt;: 웹 서버 포트 바인딩, &lt;code&gt;SmartLifecycle.start()&lt;/code&gt;, &lt;code&gt;ContextRefreshedEvent&lt;/code&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;(IDE에서 직접 열어보고 싶으면 &lt;code&gt;JAVA PROJECTS&lt;/code&gt; 의존성 트리에서 &lt;code&gt;ConfigurableApplicationContext&lt;/code&gt;를 열고 &lt;code&gt;형식 계층 구조&lt;/code&gt; → 하위 타입 &lt;code&gt;↓&lt;/code&gt;로 들어가면 &lt;code&gt;AbstractApplicationContext&lt;/code&gt;가 바로 잡힘. 괜히 &lt;code&gt;.kt&lt;/code&gt;에서 &lt;code&gt;F12&lt;/code&gt; 눌렀다가 구현체 못 찾아서 한참 헤맸었음. ㅋ)&lt;/p&gt;
+&lt;h3&gt;6단계: 기동 완료 이벤트와 K8s Probe&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;refresh()&lt;/code&gt;가 끝났다고 바로 트래픽을 열어주는 게 아니라 몇 가지 이벤트와 Runner가 순서대로 돈 뒤 준비 완료를 알림.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;ApplicationStartedEvent&lt;/code&gt;: 컨테이너 기동 완료, Runner 실행 직전.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;AvailabilityChangeEvent(LivenessState.CORRECT)&lt;/code&gt;: K8s &lt;strong&gt;Liveness Probe&lt;/strong&gt; 통과 시점.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;ApplicationRunner&lt;/code&gt; / &lt;code&gt;CommandLineRunner&lt;/code&gt;: 초기 시드 데이터 적재나 시작 작업 실행. (프록시가 이미 완성된 뒤라 여기서 &lt;code&gt;@Transactional&lt;/code&gt; 정상 동작.)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;ApplicationReadyEvent&lt;/code&gt;: &quot;이제 진짜 요청 받아도 됨.&quot;&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;AvailabilityChangeEvent(ReadinessState.ACCEPTING_TRAFFIC)&lt;/code&gt;: K8s &lt;strong&gt;Readiness Probe&lt;/strong&gt; 통과 시점.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;7단계: Graceful Shutdown (실제 &lt;code&gt;doClose()&lt;/code&gt; 순서 주의)&lt;/h3&gt;
+&lt;p&gt;운영 환경에서 &lt;code&gt;server.shutdown: graceful&lt;/code&gt;과 &lt;code&gt;spring.lifecycle.timeout-per-shutdown-phase&lt;/code&gt;를 켜두면. 종료 시그널(&lt;code&gt;SIGTERM&lt;/code&gt;)을 받았을 때 곧장 프로세스를 죽이지 않고 안전하게 정리함.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;AvailabilityChangeEvent(ReadinessState.REFUSING_TRAFFIC)&lt;/code&gt; 발행 → 신규 트래픽 차단 유도&lt;/li&gt;
+&lt;li&gt;Tomcat이 진행 중인 요청이 끝날 때까지 대기&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;ContextClosedEvent&lt;/code&gt;&lt;/strong&gt; 발행&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;SmartLifecycle.stop()&lt;/code&gt;&lt;/strong&gt; 호출 (스케줄러·메시지 컨슈머 정지)&lt;/li&gt;
+&lt;li&gt;빈 소멸 콜백 (의존성 역순: 도메인 빈 → &lt;code&gt;EntityManagerFactory&lt;/code&gt; → &lt;code&gt;HikariDataSource&lt;/code&gt;)&lt;/li&gt;
+&lt;li&gt;JVM &lt;code&gt;ShutdownHook&lt;/code&gt; 실행&lt;/li&gt;
+&lt;/ol&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+흔히 &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt;이 먼저 돌고 &lt;code&gt;ContextClosedEvent&lt;/code&gt;가 나중에 오는 줄 알기 쉬운데. 실제 &lt;code&gt;AbstractApplicationContext.doClose()&lt;/code&gt; 코드를 보면 &lt;strong&gt;&lt;code&gt;ContextClosedEvent&lt;/code&gt;가 먼저 발행된 뒤에 &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; → 빈 소멸 콜백&lt;/strong&gt; 순서로 실행됨. (직접 테스트 로그 찍어보고 나서 알았음.)&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. 단계별 호출 이벤트(&lt;code&gt;ApplicationEvent&lt;/code&gt;) 총정리&lt;/h2&gt;
+&lt;p&gt;그림이랑 본문 중간중간 흩어져 있던 이벤트만 실행 순서대로 따로 모아둠. 수신 등록 방식으로 둘로 나눠두면 &quot;이 이벤트는 &lt;code&gt;@EventListener&lt;/code&gt;로 받을 수 있나.?&quot;가 바로 보이더라.&lt;/p&gt;
+&lt;h3&gt;빈 생성 전 · 기동 실패 이벤트 (&lt;code&gt;spring.factories&lt;/code&gt; / &lt;code&gt;addListeners()&lt;/code&gt; 필수)&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;1단계 · &lt;code&gt;ApplicationStartingEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;SpringApplication.run()&lt;/code&gt; 직후, 리스너·초기화 외엔 거의 아무것도 안 돈 시점&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;2단계 · &lt;code&gt;ApplicationEnvironmentPreparedEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;Environment&lt;/code&gt;와 &lt;code&gt;PropertySources&lt;/code&gt; 적재 완료 (컨텍스트 생성 전)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;4단계 · &lt;code&gt;ApplicationContextInitializedEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;ApplicationContextInitializer&lt;/code&gt; 실행 완료 (빈 생성 전)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-1단계 · &lt;code&gt;ApplicationPreparedEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;BeanDefinition&lt;/code&gt; 로드 완료, &lt;code&gt;refresh()&lt;/code&gt; 본격 실행 직전&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;기동 실패 · &lt;code&gt;ApplicationFailedEvent&lt;/code&gt;&lt;/strong&gt; — 부팅 도중 예외로 기동 실패 시&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+위 5개 이벤트는 아직 스프링 빈이 생성되기 전(또는 실패한 뒤)에 떨어짐. 그래서 일반 &lt;code&gt;@Component&lt;/code&gt; + &lt;code&gt;@EventListener&lt;/code&gt;로는 못 받고. &lt;code&gt;META-INF/spring.factories&lt;/code&gt;나 &lt;code&gt;SpringApplication.addListeners(...)&lt;/code&gt;로 직접 등록해야 받을 수 있더라. (이거 모르면 &quot;왜 리스너가 안 타지.?&quot; 하고 괜히 삽질함. ㅋ)
+&lt;code&gt;spring.factories&lt;/code&gt; 작성법과 &lt;code&gt;AutoConfiguration.imports&lt;/code&gt;와의 차이는 [[spring-factories-and-boot-hooks/index|Spring Boot META-INF/spring.factories 사용법 정리]]에 따로 빼뒀음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;컨테이너 기동 후 · 종료 이벤트 (&lt;code&gt;@EventListener&lt;/code&gt; 가능)&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;5-4단계 · &lt;code&gt;ServletWebServerInitializedEvent&lt;/code&gt;&lt;/strong&gt; — 내장 웹 서버(Tomcat 등) 포트 바인딩 완료&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5-6단계 · &lt;code&gt;ContextRefreshedEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;ApplicationContext.refresh()&lt;/code&gt; 완료&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;6단계 · &lt;code&gt;ApplicationStartedEvent&lt;/code&gt;&lt;/strong&gt; — 컨테이너 기동 완료 (Runner 실행 직전)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;6단계 · &lt;code&gt;AvailabilityChangeEvent(LivenessState.CORRECT)&lt;/code&gt;&lt;/strong&gt; — K8s Liveness Probe 통과 시점&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;6단계 · &lt;code&gt;ApplicationReadyEvent&lt;/code&gt;&lt;/strong&gt; — Runner까지 끝나고 실제 요청 받을 준비 완료&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;6단계 · &lt;code&gt;AvailabilityChangeEvent(ReadinessState.ACCEPTING_TRAFFIC)&lt;/code&gt;&lt;/strong&gt; — K8s Readiness Probe 통과 시점&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;7단계 · &lt;code&gt;AvailabilityChangeEvent(ReadinessState.REFUSING_TRAFFIC)&lt;/code&gt;&lt;/strong&gt; — 종료 시작 시 신규 트래픽 차단 유도&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;7단계 · &lt;code&gt;ContextClosedEvent&lt;/code&gt;&lt;/strong&gt; — &lt;code&gt;AbstractApplicationContext.doClose()&lt;/code&gt; 시작 (&lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; 직전)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;code&gt;5-4단계&lt;/code&gt; 이후 이벤트는 평소처럼 빈에 &lt;code&gt;@EventListener&lt;/code&gt;만 붙이면 바로 받아짐.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;@Component
+class StartupEventListener {
+    @EventListener(ApplicationReadyEvent::class)
+    fun onReady() {
+        // Runner 완료 + 프록시 준비 완료 시점 (트랜잭션 사용 가능)
+    }
+
+    @EventListener
+    fun onAvailabilityChange(event: AvailabilityChangeEvent&amp;lt;*&amp;gt;) {
+        // LivenessState / ReadinessState 전환 감지
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;4. 거시적 확장 포인트 한눈에 비교&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;BootstrapRegistryInitializer&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(컨텍스트·&lt;code&gt;Environment&lt;/code&gt; 생성 전)&lt;/em&gt; — 가장 이른 부트스트랩 의존성 등록&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;EnvironmentPostProcessor&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(컨텍스트 생성 전, &lt;code&gt;Environment&lt;/code&gt; 구성 중)&lt;/em&gt; — 커스텀 설정 로딩, 복호화, Vault 연동&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;ApplicationContextInitializer&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(컨텍스트 생성 직후, &lt;code&gt;refresh()&lt;/code&gt; 직전)&lt;/em&gt; — 임베디드 DB·Testcontainers URL 동적 주입&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;BeanDefinitionRegistryPostProcessor&lt;/code&gt; / &lt;code&gt;BeanFactoryPostProcessor&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(설계도 로드 후, 인스턴스 생성 전)&lt;/em&gt; — 빈 정의 등록·수정, &lt;code&gt;${...}&lt;/code&gt; 치환 준비&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;BeanPostProcessor&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(각 빈 인스턴스 생성 직후, 초기화 전/후)&lt;/em&gt; — &lt;code&gt;@PostConstruct&lt;/code&gt; 호출, AOP 프록시 생성&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;SmartLifecycle&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(웹 서버 기동 후 / 종료 시 &lt;code&gt;ContextClosedEvent&lt;/code&gt; 직후)&lt;/em&gt; — 스케줄러·메시지 리스너 시작/정지&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;ApplicationRunner&lt;/code&gt; / &lt;code&gt;CommandLineRunner&lt;/code&gt;&lt;/strong&gt; &lt;em&gt;(컨테이너 + 웹 서버 기동 완료 후)&lt;/em&gt; — 초기 데이터 시딩(트랜잭션 가능), 배치 시작&lt;/li&gt;
+&lt;/ol&gt;
+&lt;hr /&gt;
+&lt;p&gt;거시적 흐름만 딱 잡아놔도 Spring Boot가 부팅되다가 어디서 막히는지 감이 훨씬 빨리 잡히더라. &lt;code&gt;5-3단계&lt;/code&gt; 안쪽을 확대한 [[spring-boot-bean-micro-lifecycle/index|단일 빈의 미시적 생명주기]]랑 [[spring-boot-http-request-pipeline/index|HTTP 요청 처리 파이프라인(Filter·Interceptor·AOP)]]은 시리즈 다음 글들로 이어서 정리해 뒀음. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>VS Code·Antigravity IDE에서 Kotlin 멀티모듈 Spring Boot F5 디버깅 3단 삽질 해결기</title><link>https://karyurid.github.io/posts/vscode-kotlin-multimodule-spring-boot-debug-troubleshooting/</link><guid isPermaLink="true">https://karyurid.github.io/posts/vscode-kotlin-multimodule-spring-boot-debug-troubleshooting/</guid><description>Windows 환경에서 Debugger for Java로 Kotlin 멀티모듈 Spring Boot 앱을 F5 실행할 때 연달아 터진 ConfigError, NoClassDefFoundError, 통합 터미널 한글 깨짐과 Graceful Shutdown 디버깅까지 한 번에 정리한 기록.</description><pubDate>Wed, 23 Dec 2026 11:20:00 GMT</pubDate><content:encoded>&lt;p&gt;모노레포 Kotlin 멀티모듈 [[antigravity-kotlin-multimodule-goto-definition/index|F12 정의 이동]]이랑 [[windows-gradle-spring-boot-korean-encoding-fix/index|Gradle bootRun 인코딩]]까지는 다 맞춰뒀음.
+이제 IDE에서 &lt;code&gt;F5&lt;/code&gt; 눌러서 브레이크포인트 찍으며 편하게 디버깅만 하면 되겠다 싶었는데.. 에러가 3연타로 터지더라.
+하나 해결하면 다음 게 바로 튀어나오는 전형적인 3단 삽질이었는데. 나중에 새 모듈 추가하거나 PC 옮겼을 때 또 겪을 거 같아서 한 번에 정리해 둠.&lt;/p&gt;
+&lt;h2&gt;발생 환경&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;항목&lt;/th&gt;
+&lt;th&gt;구성&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;IDE&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;Antigravity IDE&lt;/strong&gt; (VS Code 계열)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;OS&lt;/td&gt;
+&lt;td&gt;한국어 Windows (활성 코드페이지 &lt;code&gt;949&lt;/code&gt; / &lt;code&gt;MS949&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Backend 스택&lt;/td&gt;
+&lt;td&gt;Kotlin &lt;code&gt;2.3.21&lt;/code&gt; / Java &lt;code&gt;25&lt;/code&gt; (Amazon Corretto) / Spring Boot &lt;code&gt;4.1.4&lt;/code&gt; / Gradle &lt;code&gt;9.3.1&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;프로젝트 구조&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;backend/&lt;/code&gt; 아래 &lt;code&gt;:common&lt;/code&gt; + &lt;code&gt;:apps:*&lt;/code&gt; Gradle 멀티모듈&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;설치된 주요 확장&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Language Support for Java(TM) by Red Hat&lt;/code&gt; (&lt;code&gt;redhat.java&lt;/code&gt;), &lt;code&gt;Debugger for Java&lt;/code&gt;, &lt;code&gt;Kotlin by JetBrains&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2&gt;1단계: &lt;code&gt;ConfigError: The project &apos;...&apos; is not a valid java project.&lt;/code&gt;&lt;/h2&gt;
+&lt;p&gt;새로 추가한 하위 앱 모듈(&lt;code&gt;app-lifecycle&lt;/code&gt;)을 &lt;code&gt;launch.json&lt;/code&gt;에 등록하고 &lt;code&gt;F5&lt;/code&gt;를 눌렀는데. 실행도 전에 &lt;code&gt;Debugger for Java&lt;/code&gt;가 빨간 알림을 띄우며 뻗더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;ConfigError: The project &apos;app-lifecycle&apos; is not a valid java project.
+소스: Debugger for Java
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;왜 valid java project가 아니라고 떴나.?&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;Debugger for Java&lt;/code&gt;는 &lt;code&gt;launch.json&lt;/code&gt;의 &lt;code&gt;&quot;projectName&quot;&lt;/code&gt;을 &lt;code&gt;redhat.java&lt;/code&gt;(Eclipse JDT LS)가 임포트해 둔 프로젝트 목록에서 찾음.&lt;/li&gt;
+&lt;li&gt;기존 모듈(&lt;code&gt;common&lt;/code&gt;, &lt;code&gt;app-a&lt;/code&gt;) 폴더에는 JDT LS가 만들어 둔 &lt;code&gt;bin/&lt;/code&gt; 디렉터리가 있었는데. 나중에 &lt;code&gt;settings.gradle.kts&lt;/code&gt;에 추가한 &lt;code&gt;app-lifecycle&lt;/code&gt;에는 &lt;code&gt;bin/&lt;/code&gt; 자체가 없었음.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;.code-workspace&lt;/code&gt; 설정에 &lt;code&gt;&quot;java.configuration.updateBuildConfiguration&quot;: &quot;interactive&quot;&lt;/code&gt;로 되어 있어서 새 하위 모듈을 자동으로 재임포트하지 않은 상태더라.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;프로젝트 리로드 및 자동 갱신 설정&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;명령 팔레트(&lt;code&gt;Ctrl + Shift + P&lt;/code&gt;)를 열고 **&lt;code&gt;Java: Reload Projects&lt;/code&gt;**를 실행함. (그래도 안 풀리면 &lt;strong&gt;&lt;code&gt;Java: Clean Java Language Server Workspace&lt;/code&gt;&lt;/strong&gt; → &lt;strong&gt;&lt;code&gt;Reload and delete&lt;/code&gt;&lt;/strong&gt; 실행.)&lt;/li&gt;
+&lt;li&gt;추후 새 앱 모듈을 추가할 때 같은 에러가 또 뜨지 않도록 &lt;code&gt;.code-workspace&lt;/code&gt;의 &lt;code&gt;updateBuildConfiguration&lt;/code&gt; 값을 &lt;code&gt;&quot;automatic&quot;&lt;/code&gt;으로 바꿔둠.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;settings&quot;: {
+    &quot;java.import.gradle.java.home&quot;: &quot;&amp;lt;JDK 25 경로&amp;gt;&quot;,
+    &quot;java.configuration.updateBuildConfiguration&quot;: &quot;automatic&quot;
+  }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;2단계: &lt;code&gt;NoClassDefFoundError&lt;/code&gt; — &lt;code&gt;:common&lt;/code&gt; 모듈 클래스를 못 찾는다.?&lt;/h2&gt;
+&lt;p&gt;프로젝트 리로드로 &lt;code&gt;ConfigError&lt;/code&gt;는 깔끔하게 넘겼음. 근데 막상 &lt;code&gt;F5&lt;/code&gt;로 &lt;code&gt;main()&lt;/code&gt;이 돌아가자마자 이번엔 공통 모듈 클래스를 못 찾는다며 죽더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;Exception in thread &quot;main&quot; java.lang.NoClassDefFoundError: com/example/common/EmbeddedPostgresInitializer
+        at com.example.app.lifecycle.AppLifecycleApplicationKt.main(AppLifecycleApplication.kt:19)
+Caused by: java.lang.ClassNotFoundException: com.example.common.EmbeddedPostgresInitializer
+        ...
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;JDT LS의 &lt;code&gt;bin/main&lt;/code&gt;에는 &lt;code&gt;.class&lt;/code&gt; 파일이 없다&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;backend/&lt;/code&gt;는 &lt;strong&gt;100% Kotlin&lt;/strong&gt; 프로젝트임.&lt;/li&gt;
+&lt;li&gt;근데 &lt;code&gt;redhat.java&lt;/code&gt;(Eclipse JDT / ECJ)는 &lt;code&gt;.java&lt;/code&gt;만 컴파일하고 &lt;code&gt;.kt&lt;/code&gt;는 컴파일하지 않음.&lt;/li&gt;
+&lt;li&gt;실제로 &lt;code&gt;backend/common/bin/main&lt;/code&gt;을 열어보니까 &lt;strong&gt;&lt;code&gt;.kt&lt;/code&gt; 원본 파일만 복사돼 있고 &lt;code&gt;.class&lt;/code&gt; 파일은 단 하나도 없더라.&lt;/strong&gt; (&lt;code&gt;EmbeddedPostgresInitializer.class&lt;/code&gt;는 Gradle이 만든 &lt;code&gt;common/build/classes/kotlin/main&lt;/code&gt;에만 존재함.)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Debugger for Java&lt;/code&gt;가 &lt;code&gt;project(&quot;:common&quot;)&lt;/code&gt; 의존성을 &lt;code&gt;common/bin/main&lt;/code&gt;으로 매핑해 버리니까 런타임 클래스패스에서 통째로 빠진 거였음.&lt;/li&gt;
+&lt;li&gt;게다가 &lt;code&gt;.kt&lt;/code&gt; 코드를 수정하고 &lt;code&gt;F5&lt;/code&gt;를 눌러도 Gradle Kotlin 컴파일이 안 돌아서 최신 코드가 반영되지 않는 문제도 같이 있었음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;&lt;code&gt;tasks.json&lt;/code&gt; + &lt;code&gt;launch.json&lt;/code&gt; &lt;code&gt;classPaths&lt;/code&gt; 조합으로 해결&lt;/h3&gt;
+&lt;p&gt;첫 번째로 &lt;code&gt;backend/.vscode/tasks.json&lt;/code&gt;을 만들어서 &lt;code&gt;F5&lt;/code&gt; 실행 전에 Gradle &lt;code&gt;:classes&lt;/code&gt; 태스크가 먼저 돌게 했음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;version&quot;: &quot;2.0.0&quot;,
+  &quot;tasks&quot;: [
+    {
+      &quot;label&quot;: &quot;Gradle: compile app-lifecycle&quot;,
+      &quot;type&quot;: &quot;shell&quot;,
+      &quot;command&quot;: &quot;./gradlew&quot;,
+      &quot;args&quot;: [
+        &quot;:apps:app-lifecycle:classes&quot;
+      ],
+      &quot;windows&quot;: {
+        &quot;command&quot;: &quot;.\\gradlew.bat&quot;
+      },
+      &quot;options&quot;: {
+        &quot;cwd&quot;: &quot;${workspaceFolder}&quot;
+      },
+      &quot;group&quot;: &quot;build&quot;,
+      &quot;presentation&quot;: {
+        &quot;reveal&quot;: &quot;silent&quot;,
+        &quot;panel&quot;: &quot;shared&quot;
+      },
+      &quot;problemMatcher&quot;: []
+    }
+  ]
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;:apps:app-lifecycle:classes&lt;/code&gt;만 실행해도 &lt;code&gt;implementation(project(&quot;:common&quot;))&lt;/code&gt; 의존성 덕분에 &lt;code&gt;:common:compileKotlin&lt;/code&gt;까지 알아서 같이 컴파일됨.&lt;/p&gt;
+&lt;p&gt;두 번째로 &lt;code&gt;backend/.vscode/launch.json&lt;/code&gt;에 &lt;code&gt;preLaunchTask&lt;/code&gt;랑 &lt;code&gt;classPaths&lt;/code&gt;를 연결해 줬음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;type&quot;: &quot;java&quot;,
+  &quot;name&quot;: &quot;Spring Boot: app-lifecycle&quot;,
+  &quot;request&quot;: &quot;launch&quot;,
+  &quot;preLaunchTask&quot;: &quot;Gradle: compile app-lifecycle&quot;,
+  &quot;mainClass&quot;: &quot;com.example.app.lifecycle.AppLifecycleApplicationKt&quot;,
+  &quot;projectName&quot;: &quot;app-lifecycle&quot;,
+  &quot;classPaths&quot;: [
+    &quot;${workspaceFolder}/apps/app-lifecycle/build/classes/kotlin/main&quot;,
+    &quot;${workspaceFolder}/common/build/classes/kotlin/main&quot;,
+    &quot;$Auto&quot;
+  ],
+  &quot;cwd&quot;: &quot;${workspaceFolder}/apps/app-lifecycle&quot;,
+  &quot;console&quot;: &quot;integratedTerminal&quot;,
+  &quot;encoding&quot;: &quot;UTF-8&quot;,
+  &quot;vmArgs&quot;: &quot;-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&quot;,
+  &quot;env&quot;: {
+    &quot;LC_ALL&quot;: &quot;C&quot;,
+    &quot;LC_MESSAGES&quot;: &quot;C&quot;,
+    &quot;LANGUAGE&quot;: &quot;C&quot;,
+    &quot;LANG&quot;: &quot;C&quot;
+  }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;build/classes/kotlin/main&lt;/code&gt;을 &lt;code&gt;&quot;$Auto&quot;&lt;/code&gt;보다 &lt;strong&gt;앞에&lt;/strong&gt; 둬야 Gradle이 방금 컴파일한 최신 Kotlin &lt;code&gt;.class&lt;/code&gt; 파일이 항상 먼저 로드됨. &lt;code&gt;build/resources/main&lt;/code&gt;은 &lt;code&gt;&quot;$Auto&quot;&lt;/code&gt;에 포함된 &lt;code&gt;bin/main&lt;/code&gt;이 이미 리소스를 제공하므로 중복 로딩 방지를 위해 일부러 빼뒀음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3단계: 실행은 됐는데... 통합 터미널 한글 로그가 또 깨진다.?&lt;/h2&gt;
+&lt;p&gt;이제 진짜 끝난 줄 알았는데. Spring Boot가 끝까지 부팅되면서 찍힌 콘솔 로그가 또 외계어더라. (이쯤 되니 그냥 웃음만 나옴. ㅋ)&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;20:07:46.723 INFO  [main] c.e.a.StartupEventLogger - 珥덇린???④퀎 | ?쒕쾭 ?곹깭 蹂寃?(LivenessState=CORRECT)
+T)
+20:07:46.733 INFO  [main] c.e.a.StartupEventLogger - 湲곕룞 ?꾨즺 | ?몃옖??뀡 ?숈옉 ?щ? (ready=true)
+dy=true
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;UTF-8 바이트를 CP949 터미널이 잘못 읽는 구조&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;?④퀎&lt;/code&gt;는 &lt;code&gt;단계&lt;/code&gt;의 &lt;strong&gt;UTF-8 바이트&lt;/strong&gt;를 **CP949(MS949)**로 디코딩했을 때 나오는 전형적인 깨짐 패턴임.&lt;/li&gt;
+&lt;li&gt;JVM(&lt;code&gt;-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&lt;/code&gt;)이랑 Spring Boot Logback(&lt;code&gt;CONSOLE_LOG_CHARSET&lt;/code&gt; 기본값 &lt;code&gt;UTF-8&lt;/code&gt;)은 전부 &lt;strong&gt;UTF-8 바이트&lt;/strong&gt;를 내보내고 있음.&lt;/li&gt;
+&lt;li&gt;Gradle &lt;code&gt;bootRun&lt;/code&gt;으로 돌릴 때는 파이프를 타서 괜찮았는데. &lt;code&gt;Debugger for Java&lt;/code&gt; 기본 콘솔인 &lt;code&gt;integratedTerminal&lt;/code&gt;(한국어 Windows PowerShell)은 활성 코드페이지가 **&lt;code&gt;949&lt;/code&gt;(CP949)**더라.&lt;/li&gt;
+&lt;li&gt;ConPTY가 UTF-8 바이트를 CP949로 잘못 해석하고 3바이트 한글 폭까지 꼬이면서 줄 끝 문자(&lt;code&gt;T)&lt;/code&gt;, &lt;code&gt;dy=true&lt;/code&gt;)까지 겹쳐 찍힌 거였음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;&lt;code&gt;internalConsole&lt;/code&gt; 우회 vs PowerShell 프로필 UTF-8 고정&lt;/h3&gt;
+&lt;p&gt;처음에는 &lt;code&gt;launch.json&lt;/code&gt;에 &lt;code&gt;&quot;console&quot;: &quot;internalConsole&quot;&lt;/code&gt; + &lt;code&gt;&quot;encoding&quot;: &quot;UTF-8&quot;&lt;/code&gt;을 넣어서 해결해 봤음.
+이러면 CP949 ConPTY를 아예 안 거치니까 Debug Console에 한글이 바로 깨끗하게 찍힘.&lt;/p&gt;
+&lt;p&gt;근데 &lt;strong&gt;치명적인 단점&lt;/strong&gt;이 하나 있더라.
+Spring 생명주기(&lt;code&gt;@PreDestroy&lt;/code&gt;, &lt;code&gt;SmartLifecycle.stop()&lt;/code&gt; 등) &lt;strong&gt;Graceful Shutdown&lt;/strong&gt;까지 브레이크포인트로 확인해야 하는 상황인데. Windows에서 VS Code 빨간 중지 버튼(&lt;code&gt;■&lt;/code&gt;)은 &lt;code&gt;TerminateProcess&lt;/code&gt; 강제 종료라서 JVM Shutdown Hook이 안 돔.
+결국 **&lt;code&gt;Ctrl+C&lt;/code&gt;를 보낼 수 있는 &lt;code&gt;integratedTerminal&lt;/code&gt;**이 필요했음.&lt;/p&gt;
+&lt;p&gt;그래서 최종적으로는 PowerShell 프로필(&lt;code&gt;$PROFILE&lt;/code&gt;) 자체를 UTF-8(&lt;code&gt;chcp 65001&lt;/code&gt;)로 고정하고, 디버거 콘솔은 다시 &lt;code&gt;integratedTerminal&lt;/code&gt;로 맞췄음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Windows PowerShell 5.1 프로필: &lt;code&gt;Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;PowerShell 7 프로필: &lt;code&gt;Documents\PowerShell\Microsoft.PowerShell_profile.ps1&lt;/code&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;두 파일 끝에(기존 내용이 있으면 지우지 않고 뒤에 추가해서) 아래 블록을 UTF-8(BOM 없음)으로 넣어둠.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;# Windows 통합 터미널 UTF-8 고정 (Java/Spring Boot 한글 로그 깨짐 방지)
+try {
+    chcp 65001 &amp;gt; $null
+    [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {
+    # 콘솔 핸들이 없는 비대화형 세션에서는 무시한다.
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;그리고 &lt;code&gt;launch.json&lt;/code&gt;의 &lt;code&gt;console&lt;/code&gt;과 &lt;code&gt;.code-workspace&lt;/code&gt; / &lt;code&gt;.vscode/settings.json&lt;/code&gt;의 &lt;code&gt;java.debug.settings.console&lt;/code&gt;을 모두 &lt;code&gt;&quot;integratedTerminal&quot;&lt;/code&gt;로 맞춰둠.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;java.debug.settings.vmArgs&quot;: &quot;-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&quot;,
+  &quot;java.debug.settings.console&quot;: &quot;integratedTerminal&quot;
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+프로필을 바꿨어도 &lt;strong&gt;이미 열려 있던 통합 터미널&lt;/strong&gt;은 예전 &lt;code&gt;chcp 949&lt;/code&gt; 세션 그대로임. 기존 디버그 터미널을 닫은 뒤(휴지통 아이콘) 다시 &lt;code&gt;F5&lt;/code&gt;를 눌러야 새 PowerShell 세션에서 UTF-8이 적용됨. 그리고 Graceful Shutdown 브레이크포인트를 잡을 때는 빨간 중지 버튼(&lt;code&gt;■&lt;/code&gt;) 대신 터미널을 클릭하고 **&lt;code&gt;Ctrl+C&lt;/code&gt;**를 누르면 됨.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;확인 결과&lt;/h2&gt;
+&lt;p&gt;새 &lt;code&gt;powershell.exe&lt;/code&gt; / &lt;code&gt;pwsh.exe&lt;/code&gt; 세션을 띄워서 인코딩부터 확인해 봄.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;chcp
+[Console]::OutputEncoding.WebName
+&lt;/code&gt;&lt;/pre&gt;
+&lt;pre&gt;&lt;code&gt;Active code page: 65001
+utf-8
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;양쪽 셸 다 오류 없이 &lt;code&gt;65001&lt;/code&gt; / &lt;code&gt;utf-8&lt;/code&gt;로 잡혔고. 기존 터미널 정리하고 다시 &lt;code&gt;F5&lt;/code&gt;를 누르니까 아래 흐름이 한 번에 깔끔하게 동작하더라.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;preLaunchTask&lt;/code&gt;로 &lt;code&gt;:apps:app-lifecycle:classes&lt;/code&gt; 증분 컴파일 (&lt;code&gt;:common&lt;/code&gt; 포함)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;build/classes/kotlin/main&lt;/code&gt; 우선 로드로 &lt;code&gt;NoClassDefFoundError&lt;/code&gt; 없이 정상 부팅&lt;/li&gt;
+&lt;li&gt;통합 터미널에서 한글 로그 깨짐 &lt;code&gt;0건&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;터미널 포커스 후 &lt;code&gt;Ctrl+C&lt;/code&gt;로 Graceful Shutdown(&lt;code&gt;@PreDestroy&lt;/code&gt; 등) 로그와 브레이크포인트까지 정상 확인&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;정리 (3줄 요약)&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;ConfigError&lt;/code&gt;는 &lt;code&gt;Java: Reload Projects&lt;/code&gt; 실행 후 &lt;code&gt;.code-workspace&lt;/code&gt;의 &lt;code&gt;java.configuration.updateBuildConfiguration&lt;/code&gt;을 &lt;code&gt;&quot;automatic&quot;&lt;/code&gt;으로 바꿔두면 재발하지 않음.&lt;/li&gt;
+&lt;li&gt;100% Kotlin 멀티모듈의 &lt;code&gt;NoClassDefFoundError&lt;/code&gt;는 &lt;code&gt;tasks.json&lt;/code&gt;(&lt;code&gt;:classes&lt;/code&gt;) + &lt;code&gt;launch.json&lt;/code&gt; &lt;code&gt;classPaths&lt;/code&gt;에 앱과 &lt;code&gt;:common&lt;/code&gt;의 &lt;code&gt;build/classes/kotlin/main&lt;/code&gt;을 &lt;code&gt;&quot;$Auto&quot;&lt;/code&gt; 앞에 추가해서 해결함.&lt;/li&gt;
+&lt;li&gt;Windows &lt;code&gt;integratedTerminal&lt;/code&gt; 한글 깨짐까지 잡고 &lt;code&gt;Ctrl+C&lt;/code&gt;로 Graceful Shutdown 디버깅까지 하려면 PowerShell &lt;code&gt;$PROFILE&lt;/code&gt;에 &lt;code&gt;chcp 65001&lt;/code&gt; UTF-8 고정이 제일 속 편함.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;이제 Windows에서 Kotlin + Spring Boot 멀티모듈 디버깅할 때 또 삽질할 일은 없을 거 같아. (제발. ㅎ)&lt;/p&gt;
+</content:encoded></item><item><title>실무에서 바로 쓰는 Git CLI 컨트롤 정리 (초기화부터 브랜치·되돌리기·복구까지)</title><link>https://karyurid.github.io/posts/git-cli-workflow-guide/</link><guid isPermaLink="true">https://karyurid.github.io/posts/git-cli-workflow-guide/</guid><description>터미널에서 Git을 직접 다루기 위해 자주 쓰는 핵심 CLI 명령어(초기화·원격 연결·기능별 커밋·브랜치·stash·reset/revert·reflog 복구·Windows 팁)를 상황별로 정리한 메모.</description><pubDate>Wed, 23 Dec 2026 08:28:00 GMT</pubDate><content:encoded>&lt;p&gt;IDE에 내장된 Git UI도 편하긴 함. 근데 저장소를 새로 초기화하거나 기능별로 커밋을 쪼개거나. 특히 사고 나서 복구할 때는 결국 터미널 CLI로 돌아오게 되더라.
+버튼 몇 번 누르는 것보다 지금 Git이 어떤 상태인지 눈으로 직접 확인하면서 치는 게 제일 정확하고 빠르기도 하고..&lt;/p&gt;
+&lt;p&gt;매번 필요할 때마다 옵션이 가물가물해서. 자주 쓰는 Git CLI 명령어만 상황별로 한 곳에 정리해 둠. (아. 이 글은 기본 흐름 위주고 특정 폴더만 받는 법은 [[git-sparse-checkout/index|git sparse-checkout]] 쪽에 따로 정리해 뒀음.)&lt;/p&gt;
+&lt;h2&gt;Git의 4개 영역부터 머리에 넣기&lt;/h2&gt;
+&lt;p&gt;명령어 외우려고 들면 끝이 없더라. 그냥 파일이 어디에 있다가 어디로 옮겨가는지 이 그림 하나만 떠올리면 대부분 자연스럽게 읽힘.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./git-four-areas.svg&quot; alt=&quot;Git의 4개 영역과 핵심 CLI 명령어 흐름도&quot; /&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Working Directory&lt;/strong&gt;: 지금 편집기로 고치고 있는 실제 파일들.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Staging Area(Index)&lt;/strong&gt;: 다음 커밋에 넣겠다고 골라 담은 바구니.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Local Repo&lt;/strong&gt;: 내 PC &lt;code&gt;.git/&lt;/code&gt; 안에 쌓이는 커밋 이력.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Remote Repo&lt;/strong&gt;: GitHub 같은 원격 저장소(&lt;code&gt;origin&lt;/code&gt;).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;1. 새 저장소 초기화와 원격 연결&lt;/h2&gt;
+&lt;p&gt;로컬 프로젝트 폴더를 막 Git으로 관리하기 시작할 때 치는 순서. 기본 브랜치 이름까지 &lt;code&gt;main&lt;/code&gt;으로 한 번에 잡아두면 속 편함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git init -b main
+git remote add origin https://github.com/example/my-project.git
+git remote -v
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;원격 주소를 잘못 넣었으면 지우고 다시 추가할 필요 없이 &lt;code&gt;set-url&lt;/code&gt;로 바로 갈아끼우면 됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git remote set-url origin https://github.com/example/new-repo.git
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;커밋하기 전에 내 &lt;code&gt;user.name&lt;/code&gt;, &lt;code&gt;user.email&lt;/code&gt;이 어디 설정에서 먹히고 있는지도 한 번쯤 찍어두는 게 좋더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git config --list --show-origin
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;첫 푸시할 때는 &lt;code&gt;-u&lt;/code&gt; 옵션을 붙여서 업스트림을 연결해 둠. 이래야 다음부터 &lt;code&gt;git push&lt;/code&gt;, &lt;code&gt;git pull&lt;/code&gt;만 쳐도 알아서 &lt;code&gt;origin/main&lt;/code&gt;을 따라감.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git push -u origin main
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;2. 상태 확인과 기능별 분리 커밋&lt;/h2&gt;
+&lt;p&gt;습관적으로 &lt;code&gt;git add .&lt;/code&gt;부터 치면 잡다한 수정까지 한 커밋에 다 섞여 버리더라. 먼저 짧게 상태 보고 차이 확인하는 게 깔끔함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git status -sb
+git diff           # Working Directory &amp;lt;-&amp;gt; Staging Area
+git diff --staged  # Staging Area &amp;lt;-&amp;gt; 마지막 커밋
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;파일 단위로 나눠서 스테이징하면 커밋 이력이 꽤 보기 좋아짐.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git add README.md .gitignore
+git commit -m &quot;chore: 프로젝트 루트 설정 및 문서 추가&quot;
+
+git add src/auth/
+git commit -m &quot;feat: 로그인 토큰 검증 로직 추가&quot;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;한 파일 안에 여러 작업이 섞였을 때 (&lt;code&gt;add -p&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;한 파일에 기능 수정이랑 오타 수정이 같이 들어가 있으면.? &lt;code&gt;git add -p&lt;/code&gt;가 진짜 물건임. 변경 덩어리(hunk) 단위로 &lt;code&gt;y&lt;/code&gt;(담기), &lt;code&gt;n&lt;/code&gt;(건너뛰기), &lt;code&gt;s&lt;/code&gt;(더 잘게 쪼개기)로 골라 담을 수 있음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git add -p src/app.ts
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;방금 커밋 메시지나 누락 파일 고치기 (&lt;code&gt;--amend&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;방금 친 커밋에 파일 하나 빼먹었거나 오타 났을 때. 새 커밋 안 만들고 바로 덮어쓸 수 있음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git add missed-file.ts
+git commit --amend
+# 메시지는 그대로 두고 파일만 추가하려면
+git commit --amend --no-edit
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+이미 원격에 &lt;code&gt;push&lt;/code&gt;한 커밋에 &lt;code&gt;--amend&lt;/code&gt;를 쓰면 커밋 해시가 바뀜. 혼자 쓰는 브랜치면 &lt;code&gt;git push --force-with-lease&lt;/code&gt;로 밀면 되지만. 공용 브랜치(&lt;code&gt;main&lt;/code&gt; 등)에서는 남의 작업 이력이 꼬이니까 그냥 새 커밋을 하나 더 쌓는 게 맞음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. 브랜치와 원격 동기화&lt;/h2&gt;
+&lt;p&gt;예전엔 &lt;code&gt;git checkout&lt;/code&gt; 하나로 브랜치 이동이랑 파일 복구까지 다 해서 은근 헷갈렸는데. 요즘은 &lt;strong&gt;&lt;code&gt;switch&lt;/code&gt;&lt;/strong&gt;(브랜치)랑 &lt;strong&gt;&lt;code&gt;restore&lt;/code&gt;&lt;/strong&gt;(파일)로 나눠 쓰는 게 훨씬 안 헷갈리더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git switch -c feat/login   # 새 브랜치 만들고 이동
+git switch -               # 방금 있던 브랜치로 복귀
+git branch -vv             # 로컬 브랜치 + 원격 추적 상태 확인
+git branch -d feat/login   # 병합된 브랜치 삭제
+git branch -D feat/login   # 병합 안 된 브랜치 강제 삭제
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;원격 최신 상태를 받아올 때는 &lt;code&gt;fetch --prune&lt;/code&gt;부터 쳐두면 원격에서 이미 지워진 브랜치 찌꺼기도 같이 정리돼서 깔끔함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git fetch --prune
+git pull --rebase
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;&lt;code&gt;merge&lt;/code&gt;랑 &lt;code&gt;rebase&lt;/code&gt;는 언제 갈리나.?&lt;/h3&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;구분&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;git merge&lt;/code&gt;&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;git rebase&lt;/code&gt;&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;히스토리 모양&lt;/td&gt;
+&lt;td&gt;갈래와 합쳐진 기록(merge commit)이 그대로 남음&lt;/td&gt;
+&lt;td&gt;커밋이 한 줄로 깔끔하게 이어짐&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;커밋 해시&lt;/td&gt;
+&lt;td&gt;기존 해시 유지&lt;/td&gt;
+&lt;td&gt;기준 커밋 위로 다시 쌓여서 해시 변경&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;잘 맞는 상황&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;main&lt;/code&gt; 같은 공용 브랜치 병합&lt;/td&gt;
+&lt;td&gt;내 작업 브랜치를 최신 &lt;code&gt;main&lt;/code&gt; 위로 당길 때&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;다른 브랜치에 있는 특정 커밋 딱 하나만 내 브랜치로 가져오고 싶으면 &lt;code&gt;cherry-pick&lt;/code&gt;.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git cherry-pick &amp;lt;커밋해시&amp;gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;rebase&lt;/code&gt;도 &lt;code&gt;--amend&lt;/code&gt;랑 똑같이 히스토리를 고쳐 쓰는 작업임. 혼자 쓰는 작업 브랜치에서만 쓰고. 이미 팀원이 같이 보는 브랜치에는 쓰지 않는 게 속 편함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;4. 작업 임시 보관 (&lt;code&gt;stash&lt;/code&gt;)&lt;/h2&gt;
+&lt;p&gt;갑자기 다른 브랜치 가서 급한 버그 봐야 할 때. 아직 커밋하기 애매한 변경분을 잠깐 치워두는 기능임.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git stash push -u -m &quot;로그인 리팩터링 중&quot;
+git stash list
+git stash pop              # 꺼내면서 목록에서 삭제
+git stash apply stash@{0}  # 꺼내되 목록에는 남겨둠
+git stash drop stash@{0}   # 목록에서 삭제
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+기본 &lt;code&gt;git stash&lt;/code&gt;는 추적 중인 파일만 보관함. 새로 만든 파일(untracked)까지 같이 넣으려면 &lt;strong&gt;&lt;code&gt;-u&lt;/code&gt;&lt;/strong&gt;(&lt;code&gt;--include-untracked&lt;/code&gt;) 옵션을 습관처럼 붙여두는 게 좋더라. (안 붙였다가 새 파일만 작업 폴더에 덜렁 남아 있으면 은근 당황스러움. ㅋ)&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;5. 실수 되돌리기와 &lt;code&gt;reflog&lt;/code&gt; 복구&lt;/h2&gt;
+&lt;p&gt;&quot;아. 방금 잘못 쳤는데.&quot; 싶을 때 쓰는 명령어들을 상황별로 묶어둠. 어디까지 되돌리는지만 헷갈리지 않으면 됨.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;상황&lt;/th&gt;
+&lt;th&gt;명령어&lt;/th&gt;
+&lt;th&gt;작업 폴더 파일&lt;/th&gt;
+&lt;th&gt;Staging Area&lt;/th&gt;
+&lt;th&gt;커밋 이력&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;수정한 파일만 되돌리기&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git restore &amp;lt;파일&amp;gt;&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;원복됨&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;add&lt;/code&gt; 한 것만 내리기&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git restore --staged &amp;lt;파일&amp;gt;&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;td&gt;비워짐&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;커밋만 취소 (변경분 staged 유지)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git reset --soft HEAD~1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;td&gt;1개 취소&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;커밋 + &lt;code&gt;add&lt;/code&gt; 취소 (기본값)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git reset --mixed HEAD~1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;유지&lt;/td&gt;
+&lt;td&gt;비워짐&lt;/td&gt;
+&lt;td&gt;1개 취소&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;커밋 + 작업 내용 전부 삭제&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git reset --hard HEAD~1&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;삭제됨&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;비워짐&lt;/td&gt;
+&lt;td&gt;1개 취소&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;이미 push한 커밋을 안전하게 취소&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;git revert &amp;lt;커밋해시&amp;gt;&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;반대 변경 적용&lt;/td&gt;
+&lt;td&gt;-&lt;/td&gt;
+&lt;td&gt;취소 커밋 추가&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+&lt;code&gt;git reset --hard&lt;/code&gt;는 커밋 안 된 작업 폴더 수정분을 그냥 날려버림. 치기 전에 &lt;code&gt;git status&lt;/code&gt;랑 &lt;code&gt;git stash&lt;/code&gt; 필요 여부 꼭 한 번만 더 확인하는 게 좋음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;&lt;code&gt;reset --hard&lt;/code&gt;나 브랜치 삭제 사고 쳤을 때 (&lt;code&gt;reflog&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;이미 커밋까지 해둔 상태였다면 사실 거의 다 살릴 수 있음. Git은 &lt;code&gt;HEAD&lt;/code&gt;가 움직인 발자국을 로컬에 꽤 오래 남겨두거든.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git reflog -n 20
+# 되살리고 싶은 시점의 HEAD@{n} 또는 해시 확인 후
+git reset --hard &amp;lt;되살릴해시&amp;gt;
+# 삭제한 브랜치를 그 시점으로 다시 만들고 싶으면
+git branch recover-branch &amp;lt;되살릴해시&amp;gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;모르고 &lt;code&gt;git reset --hard&lt;/code&gt; 쳤을 때 심장 내려앉다가 &lt;code&gt;reflog&lt;/code&gt;로 살려보면 진짜 구원받는 기분 들더라. ㅎ&lt;/p&gt;
+&lt;h2&gt;6. 히스토리 조회와 자주 쓰는 &lt;code&gt;alias&lt;/code&gt;&lt;/h2&gt;
+&lt;p&gt;긴 &lt;code&gt;git log&lt;/code&gt; 치기 귀찮을 때 쓰는 기본 조회 명령어.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git log --oneline --graph --decorate --all -n 15
+git log -S &quot;검색할키워드&quot; --oneline   # 특정 문자열이 추가/삭제된 커밋 찾기
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;매번 다 치기 손 아프니까 전역 &lt;code&gt;alias&lt;/code&gt; 두세 개만 등록해 두면 꽤 편함.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git config --global alias.st &quot;status -sb&quot;
+git config --global alias.lg &quot;log --oneline --graph --decorate --all -n 20&quot;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;이제 &lt;code&gt;git st&lt;/code&gt;, &lt;code&gt;git lg&lt;/code&gt;만 쳐도 됨.&lt;/p&gt;
+&lt;h2&gt;7. Windows 환경 잔트러블 2가지&lt;/h2&gt;
+&lt;p&gt;Windows PowerShell에서 Git 쓰다 보면 거의 무조건 한 번은 만나게 되는 경고들.&lt;/p&gt;
+&lt;h3&gt;한글 파일명이 &lt;code&gt;\355\225...&lt;/code&gt;로 깨져 보일 때&lt;/h3&gt;
+&lt;p&gt;기본값이 경로를 8진수 이스케이프해서 찍어주는 거라 설정 하나만 꺼두면 됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git config --global core.quotepath false
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;&lt;code&gt;LF will be replaced by CRLF&lt;/code&gt; 줄바꿈 경고&lt;/h3&gt;
+&lt;p&gt;Windows랑 macOS/Linux가 줄바꿈 문자(&lt;code&gt;CRLF&lt;/code&gt; vs &lt;code&gt;LF&lt;/code&gt;)가 달라서 뜨는 안내임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Windows에서는 보통 &lt;code&gt;git config --global core.autocrlf true&lt;/code&gt; (커밋 시 &lt;code&gt;LF&lt;/code&gt;, 체크아웃 시 &lt;code&gt;CRLF&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;팀에서 &lt;code&gt;.gitattributes&lt;/code&gt;로 &lt;code&gt;* text=auto eol=lf&lt;/code&gt;를 박아뒀다면 그쪽 규칙을 우선 따라가서 굳이 신경 안 써도 되더라.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;hr /&gt;
+&lt;p&gt;솔직히 평소에 쓰는 명령어는 여기 있는 거에서 크게 안 벗어나는 거 같아. GUI로 대충 누르다가 꼬이는 것보다. &lt;code&gt;status&lt;/code&gt;랑 &lt;code&gt;diff&lt;/code&gt; 자주 확인하면서 CLI로 한 단계씩 밟아가는 게 나중에 사고 수습할 때도 훨씬 편하더라. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Windows에서 Gradle·Spring Boot 실행 시 한글 깨짐 해결하기 (build.gradle.kts, VS Code)</title><link>https://karyurid.github.io/posts/windows-gradle-spring-boot-korean-encoding-fix/</link><guid isPermaLink="true">https://karyurid.github.io/posts/windows-gradle-spring-boot-korean-encoding-fix/</guid><description>한국어 Windows(CP949) + JDK 25 환경에서 Gradle bootRun·test 실행 시 한글 로그가 깨지는 원인과 build.gradle.kts(JavaExec·Test) 및 VS Code vmArgs 설정으로 해결한 기록.</description><pubDate>Wed, 23 Dec 2026 06:29:00 GMT</pubDate><content:encoded>&lt;p&gt;Windows에서 Gradle 멀티모듈 Spring Boot 백엔드를 &lt;code&gt;bootRun&lt;/code&gt;이랑 &lt;code&gt;test&lt;/code&gt;로 돌렸는데. 콘솔 로그 한글이 싹 깨져서 나오더라.
+애플리케이션 코드에 적은 한글은 멀쩡한데 기동할 때 올라오는 네이티브 도구 로그가 죄다 대체 문자(&lt;code&gt;U+FFFD&lt;/code&gt;)로 도배돼서 은근 거슬렸음.
+원인 찾아보고 나니까 설정 몇 줄이면 깔끔하게 끝나는 거여서. 나중에 또 겪을까 봐 &lt;code&gt;build.gradle.kts&lt;/code&gt;랑 VS Code 설정 위주로 정리해 둠.&lt;/p&gt;
+&lt;h2&gt;발생 환경&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;항목&lt;/th&gt;
+&lt;th&gt;구성&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;OS&lt;/td&gt;
+&lt;td&gt;한국어 Windows (활성 코드페이지 &lt;code&gt;949&lt;/code&gt; / &lt;code&gt;MS949&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Backend 스택&lt;/td&gt;
+&lt;td&gt;Kotlin &lt;code&gt;2.3.21&lt;/code&gt; / Java &lt;code&gt;25&lt;/code&gt; (Amazon Corretto) / Spring Boot &lt;code&gt;4.1.4&lt;/code&gt; / Gradle &lt;code&gt;9.3.1&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;DB&lt;/td&gt;
+&lt;td&gt;임베디드 PostgreSQL &lt;code&gt;17.12.0&lt;/code&gt; (&lt;code&gt;io.zonky.test:embedded-postgres:2.2.3&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;IDE&lt;/td&gt;
+&lt;td&gt;VS Code 계열 / Antigravity IDE&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2&gt;어떤 문제가 생겼나.?&lt;/h2&gt;
+&lt;p&gt;&lt;code&gt;.\gradlew.bat :apps:app-a:bootRun&lt;/code&gt;이나 &lt;code&gt;.\gradlew.bat test&lt;/code&gt;를 실행하면. PostgreSQL 초기화(&lt;code&gt;initdb.exe&lt;/code&gt;)랑 기동(&lt;code&gt;pg_ctl.exe&lt;/code&gt;) 로그 부분이 전부 물음표 마름모(&lt;code&gt;U+FFFD&lt;/code&gt;)로 깨져서 찍히더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;INFO --- [itdb:pid(...)] i.z.t.d.p.embedded.EmbeddedPostgres : ?? ????????? ??????? ????????? ?????? ?? ??????? &quot;user&quot; id??
+INFO --- [itdb:pid(...)] i.z.t.d.p.embedded.EmbeddedPostgres : ?????? ???????. ???? ?? ?????? ???? ????????? ??????? ??????.
+INFO --- [gres:pid(...)] i.z.t.d.p.embedded.EmbeddedPostgres : ???? ??????
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;em&gt;(실제 콘솔에서는 &lt;code&gt;?&lt;/code&gt; 자리에 &lt;code&gt;U+FFFD&lt;/code&gt; 깨짐 문자가 쭉 출력됨.)&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;혹시 JVM 인코딩이 통째로 CP949인가 싶어서 PowerShell에서 &lt;code&gt;chcp&lt;/code&gt;랑 JDK 25 프로퍼티를 같이 찍어봤음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;chcp
+java -XshowSettings:properties -version 2&amp;gt;&amp;amp;1 | Select-String -Pattern &apos;encoding|locale|user\.language|user\.country&apos;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;결과가 생각보다 재밌더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;Active code page: 949
+
+    file.encoding = UTF-8
+    native.encoding = MS949
+    stderr.encoding = MS949
+    stdin.encoding = MS949
+    stdout.encoding = MS949
+    sun.jnu.encoding = MS949
+    user.country = KR
+    user.language = ko
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;file.encoding&lt;/code&gt;은 &lt;code&gt;UTF-8&lt;/code&gt;인데. 표준 입출력이랑 네이티브 인코딩이 죄다 &lt;code&gt;MS949&lt;/code&gt;로 잡혀 있더라.&lt;/p&gt;
+&lt;h2&gt;원인이 뭐였나.?&lt;/h2&gt;
+&lt;p&gt;확인해 보니까 두 가지가 겹친 거 같아.&lt;/p&gt;
+&lt;h3&gt;1. JDK 25(JEP 400 이후) Windows 기본 인코딩 구조&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;예전과 달리 요즘 JDK는 &lt;code&gt;file.encoding&lt;/code&gt; 기본값이 &lt;code&gt;UTF-8&lt;/code&gt;임.&lt;/li&gt;
+&lt;li&gt;근데 &lt;strong&gt;&lt;code&gt;stdout.encoding&lt;/code&gt;이랑 &lt;code&gt;stderr.encoding&lt;/code&gt;은 OS 콘솔 코드페이지(&lt;code&gt;MS949&lt;/code&gt;)를 그대로 따라감.&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;그래서 &lt;code&gt;-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&lt;/code&gt;을 따로 안 주면. UTF-8을 기대하는 터미널이나 Gradle 파이프 출력에서 한글이 어긋날 여지가 계속 남음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;2. 로캘 환경 변수 미고정 + 네이티브 CLI 출력 인코딩 불일치&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;LC_ALL&lt;/code&gt;, &lt;code&gt;LC_MESSAGES&lt;/code&gt;, &lt;code&gt;LANGUAGE&lt;/code&gt;, &lt;code&gt;LANG&lt;/code&gt;이 따로 고정돼 있지 않으면. 한국어 Windows에서 실행되는 네이티브 CLI 도구(&lt;code&gt;initdb.exe&lt;/code&gt;, &lt;code&gt;pg_ctl.exe&lt;/code&gt; 등)가 시스템 로캘을 따라 한국어 메시지를 &lt;strong&gt;CP949(MS949) 바이트&lt;/strong&gt;로 출력함.&lt;/li&gt;
+&lt;li&gt;근데 이걸 받아 읽는 상위 자바 라이브러리(&lt;code&gt;ProcessOutputLogger&lt;/code&gt;)가 출력을 &lt;strong&gt;&lt;code&gt;UTF-8&lt;/code&gt;로 고정&lt;/strong&gt;해서 디코딩해버리더라.&lt;/li&gt;
+&lt;li&gt;CP949 바이트를 UTF-8로 억지로 읽으니 한글이 죄다 깨진 거였음. (코드 잘못 짠 줄 알고 괜히 한참 봤네. ㅋ)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;해결 과정&lt;/h2&gt;
+&lt;h3&gt;1. &lt;code&gt;build.gradle.kts&lt;/code&gt;에서 &lt;code&gt;Test&lt;/code&gt;·&lt;code&gt;JavaExec&lt;/code&gt;(&lt;code&gt;bootRun&lt;/code&gt; 포함) 로캘 및 UTF-8 고정&lt;/h3&gt;
+&lt;p&gt;멀티모듈 루트의 &lt;code&gt;build.gradle.kts&lt;/code&gt;에서 모든 서브프로젝트의 Java/Kotlin 실행 태스크에 영문 로캘 환경 변수랑 UTF-8 JVM 옵션을 한꺼번에 걸어뒀음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.testing.Test
+
+subprojects {
+    plugins.withId(&quot;java&quot;) {
+        // 기존 toolchain 설정 등...
+
+        tasks.withType&amp;lt;Test&amp;gt;().configureEach {
+            useJUnitPlatform()
+            // 한국어 Windows에서 네이티브 CLI(initdb/pg_ctl 등)의 CP949 출력이 UTF-8로 깨지지 않도록 영문 로캘로 고정한다.
+            environment(&quot;LC_ALL&quot;, &quot;C&quot;)
+            environment(&quot;LC_MESSAGES&quot;, &quot;C&quot;)
+            environment(&quot;LANGUAGE&quot;, &quot;C&quot;)
+            environment(&quot;LANG&quot;, &quot;C&quot;)
+            jvmArgs(&quot;-Dfile.encoding=UTF-8&quot;, &quot;-Dstdout.encoding=UTF-8&quot;, &quot;-Dstderr.encoding=UTF-8&quot;)
+        }
+
+        tasks.withType&amp;lt;JavaExec&amp;gt;().configureEach {
+            // Spring Boot bootRun은 JavaExec를 상속하므로 모든 앱 실행에 동일하게 적용된다.
+            environment(&quot;LC_ALL&quot;, &quot;C&quot;)
+            environment(&quot;LC_MESSAGES&quot;, &quot;C&quot;)
+            environment(&quot;LANGUAGE&quot;, &quot;C&quot;)
+            environment(&quot;LANG&quot;, &quot;C&quot;)
+            jvmArgs(&quot;-Dfile.encoding=UTF-8&quot;, &quot;-Dstdout.encoding=UTF-8&quot;, &quot;-Dstderr.encoding=UTF-8&quot;)
+        }
+    }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+Spring Boot 플러그인의 &lt;code&gt;bootRun&lt;/code&gt; 태스크(&lt;code&gt;BootRun&lt;/code&gt;)는 Gradle의 &lt;code&gt;JavaExec&lt;/code&gt;를 상속함. 그래서 모듈마다 따로 적을 필요 없이 루트 &lt;code&gt;build.gradle.kts&lt;/code&gt;의 &lt;code&gt;tasks.withType&amp;lt;JavaExec&amp;gt;().configureEach&lt;/code&gt; 한 번이면 &lt;code&gt;:apps:*:bootRun&lt;/code&gt; 전체에 다 먹히더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;LC_ALL&lt;/code&gt;, &lt;code&gt;LC_MESSAGES&lt;/code&gt;, &lt;code&gt;LANGUAGE&lt;/code&gt;, &lt;code&gt;LANG&lt;/code&gt;을 &lt;code&gt;C&lt;/code&gt;로 고정하면 네이티브 CLI 도구가 CP949 한국어 번역 대신 ASCII 영문 메시지를 내보냄. 상위 로거가 &lt;code&gt;UTF-8&lt;/code&gt;로 읽어도 바이트 충돌이 아예 안 생기니 속 편함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;2. VS Code / &lt;code&gt;.code-workspace&lt;/code&gt;에 &lt;code&gt;java.debug.settings.vmArgs&lt;/code&gt; 추가&lt;/h3&gt;
+&lt;p&gt;Gradle 태스크로 돌릴 때는 위 설정만으로 해결되는데. IDE에서 &lt;code&gt;main()&lt;/code&gt; 위에 뜨는 &lt;code&gt;Run&lt;/code&gt;/&lt;code&gt;Debug&lt;/code&gt; 버튼으로 바로 실행하면 &lt;code&gt;build.gradle.kts&lt;/code&gt;의 &lt;code&gt;jvmArgs&lt;/code&gt;를 안 거침.
+그래서 &lt;code&gt;.vscode/settings.json&lt;/code&gt;이랑 멀티루트 &lt;code&gt;.code-workspace&lt;/code&gt;의 &lt;code&gt;settings&lt;/code&gt;에도 UTF-8 VM 옵션을 같이 넣어뒀음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;java.import.gradle.java.home&quot;: &quot;&amp;lt;JDK 25 경로&amp;gt;&quot;,
+  &quot;java.compile.nullAnalysis.mode&quot;: &quot;automatic&quot;,
+  &quot;java.debug.settings.vmArgs&quot;: &quot;-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&quot;
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;멀티루트 &lt;code&gt;.code-workspace&lt;/code&gt;를 쓰고 있다면 그쪽 &lt;code&gt;settings&lt;/code&gt; 객체에도 같은 한 줄을 추가해 두면 일관되게 적용됨.&lt;/p&gt;
+&lt;h2&gt;확인 결과&lt;/h2&gt;
+&lt;p&gt;설정 넣고 나서 다시 돌려보니까 네이티브 로그도 영문으로 깔끔하게 나오고. 애플리케이션 코드에서 찍는 한글 로그도 깨짐 없이 그대로 출력되더라.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;.\gradlew.bat test --rerun-tasks --info --console=plain
+.\gradlew.bat :apps:app-a:bootRun --console=plain
+&lt;/code&gt;&lt;/pre&gt;
+&lt;pre&gt;&lt;code&gt;INFO --- [itdb:pid(...)] i.z.t.d.p.embedded.EmbeddedPostgres : The database cluster will be initialized with locale &quot;C&quot;.
+INFO --- [gres:pid(...)] i.z.t.d.p.embedded.EmbeddedPostgres : server started
+INFO --- [    Test worker] ...SampleOrderService                 : 주문 초기화 완료: 정상 기동 확인
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;전체 출력에서 깨짐 문자(&lt;code&gt;U+FFFD&lt;/code&gt;)는 &lt;code&gt;0건&lt;/code&gt;이었고. Spring Boot 기동이랑 통합 테스트도 전부 통과함.&lt;/p&gt;
+&lt;h2&gt;정리 (3줄 요약)&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;한국어 Windows + JDK 25 환경은 &lt;code&gt;file.encoding=UTF-8&lt;/code&gt;이어도 &lt;code&gt;stdout.encoding&lt;/code&gt;/&lt;code&gt;stderr.encoding&lt;/code&gt;은 &lt;code&gt;MS949&lt;/code&gt;로 잡힘.&lt;/li&gt;
+&lt;li&gt;루트 &lt;code&gt;build.gradle.kts&lt;/code&gt;의 &lt;code&gt;Test&lt;/code&gt;·&lt;code&gt;JavaExec&lt;/code&gt;(&lt;code&gt;bootRun&lt;/code&gt; 포함) 태스크에 &lt;code&gt;LC_*=C&lt;/code&gt; 환경 변수와 &lt;code&gt;-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8&lt;/code&gt;을 넣어주면 CP949/UTF-8 충돌이 깔끔하게 사라짐.&lt;/li&gt;
+&lt;li&gt;IDE에서 &lt;code&gt;main()&lt;/code&gt;을 직접 실행할 때를 대비해 &lt;code&gt;.vscode/settings.json&lt;/code&gt;과 &lt;code&gt;.code-workspace&lt;/code&gt;에도 &lt;code&gt;java.debug.settings.vmArgs&lt;/code&gt;를 같이 맞춰두면 편함.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;Windows에서 백엔드 로그 한글이 이상하게 깨질 때는. 소스 코드 인코딩만 의심하지 말고 &lt;code&gt;stdout.encoding&lt;/code&gt;이랑 자식 프로세스 로캘부터 한 번 찍어보는 게 제일 빠른 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>AWS Spot 인스턴스 회수 시 게임 세션 보호와 가용성 확보 트러블슈팅</title><link>https://karyurid.github.io/posts/spot-instance-availability-and-session-protection/</link><guid isPermaLink="true">https://karyurid.github.io/posts/spot-instance-availability-and-session-protection/</guid><description>Rebalance Recommendation 선제 차단과 Interruption Warning 기반 WebSocket Graceful Shutdown, SQS 우선순위 제어로 Spot 인스턴스 가용성을 확보하며 인프라 비용을 50~70% 절감한 기록.</description><pubDate>Wed, 23 Dec 2026 05:14:00 GMT</pubDate><content:encoded>&lt;p&gt;AWS Spot 인스턴스는 비용 아끼기엔 진짜 최고인데. 게임 서버에 바로 붙이기엔 치명적인 단점이 하나 있음.
+AWS 자원 상황에 따라 &lt;strong&gt;예고 없이 회수된다&lt;/strong&gt;는 것.&lt;/p&gt;
+&lt;p&gt;실시간 멀티플레이어 게임에서 플레이 중인 세션이 아무 안내도 없이 뚝 끊겨버리면.?
+그건 그냥 장애를 넘어서 바로 유저 이탈로 이어짐. (랭크전 돌리다 서버 튕겨보면 바로 삭제 마렵잖아. ㅋ)&lt;/p&gt;
+&lt;p&gt;그래서 &quot;회수 신호 오면 그냥 죽기 전에 정리하자&quot; 수준을 넘어서. &lt;strong&gt;이중 이벤트 감지 + 즉시 풀 제외(Drain) + WebSocket 사전 안내 + SQS 우선순위 제어&lt;/strong&gt; 파이프라인으로 풀어냈음.&lt;/p&gt;
+&lt;h2&gt;회수 대응 타임라인 &amp;amp; 세션 보호 흐름&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;./spot-graceful-shutdown.svg&quot; alt=&quot;AWS Spot 인스턴스 회수 대응 타임라인 및 세션 보호 흐름&quot; /&gt;&lt;/p&gt;
+&lt;h2&gt;대응 전략&lt;/h2&gt;
+&lt;h3&gt;1. 이중 이벤트 감지 레이어 구축&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;Interruption Warning&lt;/code&gt; 하나만 바라보고 있으면 2분밖에 안 남아서 솔직히 너무 촉박함.
+그래서 성격이 다른 두 신호를 같이 잡았음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;Rebalance Recommendation&lt;/code&gt;&lt;/strong&gt;: 실제 회수 위험이 높아질 때 AWS가 먼저 보내주는 리밸런싱 권장 신호. 실제 회수 2분 전보다 훨씬 앞선 시점에 선제 대응을 시작할 수 있음.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;Interruption Warning&lt;/code&gt;&lt;/strong&gt;: 실제 회수 &lt;strong&gt;2분 전&lt;/strong&gt;에 발생하는 확정 신호. 이 신호가 떨어지면 최종 세션 정리(Graceful Shutdown) 절차로 넘어감.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;2. 분산 이벤트 &amp;amp; 할당 풀(Pool) 즉시 제어&lt;/h3&gt;
+&lt;p&gt;EventBridge가 감지한 두 신호를 SQS 메시지 큐로 흘려보내고.
+백엔드 리스너가 메시지를 수신하는 즉시 해당 인스턴스를 **매칭 및 할당 풀에서 바로 제외(Drain)**함.&lt;/p&gt;
+&lt;p&gt;신규 유저 진입을 원천 차단해 두고. 이미 들어와 있는 세션만 안전하게 마무리하는 흐름.&lt;/p&gt;
+&lt;h3&gt;3. WebSocket 기반 안정적 종료(Graceful Shutdown)&lt;/h3&gt;
+&lt;p&gt;회수 신호가 전파되면 그냥 조용히 끊어 버리는 대신. 진행 중인 활성 세션 유저들에게 연결된 &lt;strong&gt;WebSocket 채널&lt;/strong&gt;로 &lt;strong&gt;인스턴스 종료 예정 메시지를 선제 푸시 통지&lt;/strong&gt;함.&lt;/p&gt;
+&lt;p&gt;유저 입장에선 &quot;아, 서버가 곧 정리되는구나&quot; 하고 인게임 상황을 인지한 채 자연스럽게 세션을 마무리할 수 있음. 갑작스런 튕김 경험 자체가 확 줄어드는 부분.&lt;/p&gt;
+&lt;h3&gt;4. 종료 대기 레이턴시 해소 (SQS 우선순위 + 헬스체크 오프)&lt;/h3&gt;
+&lt;p&gt;막상 종료 대기(Drain)를 걸어보니까 부작용이 하나 보이더라.
+회수 직전 인스턴스를 붙들고 처리하다 보면 종료 대기 때문에 전체 레이턴시가 튀는 문제.&lt;/p&gt;
+&lt;p&gt;이건 &lt;strong&gt;SQS 우선순위 조정&lt;/strong&gt;으로 기존 요청을 먼저 신속하게 털어낸 뒤. &lt;strong&gt;헬스체크를 오프&lt;/strong&gt;시키는 방식으로 깔끔하게 해소함.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;EventBridge → Lambda(EC2 태그 조회) → SNS → 클러스터별 SQS&lt;/code&gt; 전체 라우팅 구조는 [[custom-game-server-autoscaler/index|앞선 오토스케일러 글]]에 따로 정리해 뒀음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;최종 결과&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;온디맨드 수준 고가용성 확보&lt;/strong&gt;: 리밸런싱 권장 신호 기반 선제 차단 + WebSocket 사전 통지 조합으로 인스턴스 회수 상황에서도 유저 이탈을 최소화함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;월간 인프라 비용 50~70% 이상 절감&lt;/strong&gt;: 가용성을 흔들지 않으면서 Spot 인스턴스 전략(&lt;strong&gt;&lt;code&gt;CAPACITY_OPTIMIZED_PRIORITIZED&lt;/code&gt;&lt;/strong&gt;)을 안정적으로 안착시킴.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;비용 구조 근본 개선&lt;/strong&gt;: Spot과 온디맨드를 혼합 운용하는 구조로 전환해 온디맨드 전용 대비 비용 효율을 크게 끌어올렸음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Spot은 &quot;언제 뺏길지 모르는 싼 서버&quot;가 아니라. 회수 시나리오만 제대로 설계해 두면 꽤 믿고 쓸 만한 인프라 카드인 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>대용량 결제 트래픽에서 이중 결제와 결제 정보 손실 0% 만든 트러블슈팅</title><link>https://karyurid.github.io/posts/high-traffic-payment-consistency/</link><guid isPermaLink="true">https://karyurid.github.io/posts/high-traffic-payment-consistency/</guid><description>커머스 대규모 프로모션 트래픽 폭주 시 외부 PG 타임아웃과 중복 요청 문제를 Redis 분산 락 멱등성 레이어, 자동 망취소, 배치 대사 보정 파이프라인으로 해결한 기록.</description><pubDate>Wed, 23 Dec 2026 05:13:00 GMT</pubDate><content:encoded>&lt;p&gt;커머스 플랫폼에서 대규모 프로모션 열리면 평소에 조용하던 구간들이 한꺼번에 비명을 지르더라.
+그중 제일 무서웠던 건 역시 &lt;strong&gt;외부 PG사·간편결제 연동 구간의 네트워크 지연과 타임아웃&lt;/strong&gt;이었음.&lt;/p&gt;
+&lt;p&gt;문제는 딱 두 가지 형태로 터짐.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;결제 정보 손실(데이터 불일치)&lt;/strong&gt;: 외부 PG 승인은 끝났는데. 타임아웃이나 오류 때문에 내부 DB에 결제 내역이 반영되지 못하는 상황.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;이중 결제&lt;/strong&gt;: 응답이 늦어지니까 유저가 결제 버튼을 다시 누르거나 재요청을 보내면서 같은 주문이 중복 승인되는 상황.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;이걸 막으려고 실시간 &lt;strong&gt;선제 방어 → 즉시 복구(망취소) → 사후 배치 대사&lt;/strong&gt;까지 3중 안전망을 설계했음.&lt;/p&gt;
+&lt;h2&gt;3중 방어 파이프라인 구조&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;./payment-consistency-flow.svg&quot; alt=&quot;대용량 결제 정합성 보장 파이프라인&quot; /&gt;&lt;/p&gt;
+&lt;h2&gt;1. 분산 락 기반 멱등성(Idempotency) 레이어&lt;/h2&gt;
+&lt;p&gt;중복 요청을 앱 코드 if문 정도로 막으려 하면. 멀티 인스턴스 환경에선 그냥 뚫려버림.&lt;/p&gt;
+&lt;p&gt;그래서 &lt;strong&gt;Redis 분산 락 + 고유 주문 토큰&lt;/strong&gt;을 조합한 멱등성 레이어를 앞단에 세웠음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;동일 주문 토큰으로 짧은 지연 시간 안에 재인입되는 요청을 분산 락으로 제어함.&lt;/li&gt;
+&lt;li&gt;오직 &lt;strong&gt;첫 번째 요청만 승인 큐에 진입&lt;/strong&gt;하도록 보장해서. 이중 결제를 앞단에서 원천 차단함.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;2. 오류 복구 트랜잭션 및 망취소 로직 정교화&lt;/h2&gt;
+&lt;p&gt;가장 식은땀 나는 구간이 &quot;외부 PG 승인은 성공했는데. 내부 DB 적재가 실패한 순간&quot;임.&lt;/p&gt;
+&lt;p&gt;이 구간에 &lt;strong&gt;자동 복구 트랜잭션 + 즉시 망취소 메커니즘&lt;/strong&gt;을 붙여서.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;내부 데이터 적재 중 오류가 나면 점유했던 내부 자원을 안전하게 회수함.&lt;/li&gt;
+&lt;li&gt;동시에 외부 PG사로 &lt;strong&gt;즉시 취소(망취소) 요청&lt;/strong&gt;을 날려서 &quot;돈만 빠져나간 주문&quot;이 남지 않게 처리함.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;3. 배치(Batch) 스케줄러 기반 사후 대사·보정&lt;/h2&gt;
+&lt;p&gt;그래도 네트워크는 언제든 끊길 수 있잖아.
+망취소 요청조차 타임아웃이 나서 &lt;strong&gt;결제 성공 여부 자체가 모호해진 주문건&lt;/strong&gt;은 실시간 흐름만으로는 끝까지 보장할 수 없음.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+타임아웃이 난 순간에는 서버도 &quot;외부 PG가 승인했는지 안 했는지&quot; 알 수 없음. 실시간 로직에 억지로 재시도를 우겨 넣기보다 사후 대사로 상태를 확정하는 게 맞더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;그래서 &lt;strong&gt;배치 스케줄러&lt;/strong&gt;를 두고.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;상태가 모호해진 주문건을 주기적으로 추적함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;PG사의 대사 데이터&lt;/strong&gt;와 &lt;strong&gt;내부 DB 결제 내역&lt;/strong&gt;을 자동으로 대조(Reconcile)해서. 불일치 건의 상태를 보정·취소하는 파이프라인을 완성함.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;결과&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;결제 데이터 정합성 100% 달성&lt;/strong&gt;: 네트워크 불안정이랑 사용자 중복 요청이 몰리는 프로모션 상황에서도 이중 결제·결제 누수 발생률 &lt;strong&gt;0%&lt;/strong&gt; 유지.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;운영 공수 및 CS 비용 절감&lt;/strong&gt;: 예전엔 장애 나면 사람이 직접 PG 원장이랑 DB를 엑셀로 대조하고 수동 취소했거든. (진짜 피 말리는 작업이었음. ㅋ) 그 과정이 완전 자동화되면서 장애 시 운영 리소스랑 결제 CS 인입이 확 줄었음.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;결제 아키텍처 확장성 확보&lt;/strong&gt;: 작업하면서 &lt;strong&gt;결제 인터페이스 추상화·표준화&lt;/strong&gt;도 같이 정리해 둠. 덕분에 나중에 신규 간편결제 수단 추가할 때 백엔드 수정 범위가 훨씬 깔끔해졌음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;결제 시스템은 정상 케이스 99%보다 &lt;strong&gt;실패 케이스 1%를 어떻게 자동 수습하느냐&lt;/strong&gt;에서 진짜 실력 차이가 갈리는 거 같아.&lt;/p&gt;
+</content:encoded></item><item><title>분산 DB 환경에서 경매장 동시성 제어와 인앱 결제(IAP) 검증 안정화</title><link>https://karyurid.github.io/posts/auction-concurrency-and-iap-verification/</link><guid isPermaLink="true">https://karyurid.github.io/posts/auction-concurrency-and-iap-verification/</guid><description>MongoDB 클러스터 제약 하에서 Redis 분산 락·DB 예약 Lock-out·보상 트랜잭션으로 경매장 동시성을 제어하고, S2S 영수증 검증과 재로그인 지연 지급으로 IAP 결제 누수를 0%로 낮춘 기록.</description><pubDate>Wed, 23 Dec 2026 05:12:00 GMT</pubDate><content:encoded>&lt;p&gt;게임에서 &lt;strong&gt;실시간 경매장&lt;/strong&gt;이랑 **모바일 인앱 결제(IAP)**는 터지는 순간 서비스 신뢰도에 바로 금이 가는 영역임.
+돈이랑 아이템 소유권이 얽혀 있어서. &quot;아 가끔 꼬일 수도 있죠&quot;가 아예 안 통함.&lt;/p&gt;
+&lt;p&gt;당시 메인 DB가 &lt;strong&gt;MongoDB 클러스터&lt;/strong&gt; 기반 분산 환경이었는데. 다중 문서 트랜잭션 처리에 기술적 제약이 꽤 있었음.
+트래픽이 확 몰릴 때 터지는 레이스 컨디션(아이템 소유권 중복 분쟁)이랑. 결제 끝났는데 재화가 안 들어오는 &lt;strong&gt;결제 누수&lt;/strong&gt; 리스크를 어떻게 막았는지 정리해 봄.&lt;/p&gt;
+&lt;h2&gt;전체 제어·복구 흐름&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;./auction-iap-flow.svg&quot; alt=&quot;경매장 동시성 제어 및 모바일 IAP 검증·복구 파이프라인&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;핵심은 크게 세 축임.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;경매장 &lt;strong&gt;2단계 동시성 제어&lt;/strong&gt; (Redis 분산 락 + DB 임시 예약 키)&lt;/li&gt;
+&lt;li&gt;원자적 처리가 어려운 구간의 &lt;strong&gt;애플리케이션 레벨 보상 트랜잭션&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;S2S 영수증 검증&lt;/strong&gt; + 재로그인 기반 &lt;strong&gt;지연 지급(Late Delivery)&lt;/strong&gt; 자동 복구&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;1. 경매장 동시성 제어 — Redis 분산 락 + DB 예약 선점&lt;/h2&gt;
+&lt;p&gt;같은 아이템에 여러 유저가 동시에 입찰하거나 낙찰을 누르면. 락 하나만 믿고 가기엔 찜찜한 구석이 생기더라. 그래서 아예 2단계 안전장치를 걸었음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;1차 접근 제어 (Redis 분산 락)&lt;/strong&gt;: 아이템 단위로 Redis 분산 락을 잡아서. 동일한 아이템에 대한 중복 낙찰 시도를 앞단에서 원천 차단함. 락 획득 실패한 요청은 바로 경합 실패 응답 반환.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;2차 무결성 강화 (DB 임시 예약 키 Lock-out)&lt;/strong&gt;: 락을 잡은 직후 DB 레벨에 임시 예약 키를 바로 반영해서. 구매 권한을 해당 유저에게 확실하게 귀속(Lock-out)시켜 버림.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;앞단 락이 혹시라도 잠깐 흔들리거나 지연돼도. DB 예약 키가 한 번 더 막아주니까 데이터 무결성이 훨씬 탄탄해지더라.&lt;/p&gt;
+&lt;h2&gt;2. 애플리케이션 레벨 보상 트랜잭션(Compensation)&lt;/h2&gt;
+&lt;p&gt;분산 MongoDB 환경의 물리적 제약 때문에. 재화 차감이랑 아이템 소유권 이전을 하나의 완벽한 원자적 트랜잭션으로 묶기 어려운 구간이 있었음.&lt;/p&gt;
+&lt;p&gt;그렇다고 실패를 방치할 순 없으니까. &lt;strong&gt;애플리케이션 레벨에서 명시적인 보상 트랜잭션&lt;/strong&gt; 구조를 붙임.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;중간 단계에서 예외나 프로세스 오류가 떨어지면. 이미 소모된 재화를 정확히 원복하는 보상 로직을 태움.&lt;/li&gt;
+&lt;li&gt;동시에 DB 임시 예약 키랑 Redis 분산 락도 깔끔하게 정리해서. 아이템이 &quot;예약 중&quot; 상태로 영원히 굳어버리는 일도 막았음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+분산 환경에선 &quot;절대 실패 안 하게 만들기&quot;보다 **&quot;실패했을 때 상태를 원상 복구할 수 있게 만들기&quot;**가 훨씬 현실적이고 안전한 접근인 거 같아.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;3. S2S 영수증 검증과 재로그인 지연 지급(Late Delivery)&lt;/h2&gt;
+&lt;p&gt;모바일 IAP는 결제 승인 자체보다 &lt;strong&gt;네트워크 단절&lt;/strong&gt;이 진짜 골칫거리였음.
+결제는 이미 Apple이나 Google에서 승인됐는데. 정작 인게임 재화 지급 요청 순간에 통신이 끊기면 유저 입장에선 &quot;돈만 나가고 아무것도 안 들어옴&quot; 상황이 되잖아.&lt;/p&gt;
+&lt;p&gt;이걸 아래 파이프라인으로 막아둠.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;S2S 영수증 검증 파이프라인&lt;/strong&gt;: 플랫폼 중계 서버에서 넘어온 영수증 키를 그냥 믿지 않고. **Apple·Google 벤더사 서버와 직접 대조(Server-to-Server)**해서 유효성을 최종 확정함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&apos;미지급 상태&apos; 플래그 관리&lt;/strong&gt;: 검증은 통과했는데 네트워크 단절 등으로 재화 지급에 실패한 건은 버리지 않고. DB에 &lt;strong&gt;&lt;code&gt;미지급 상태&lt;/code&gt; 플래그&lt;/strong&gt;로 안전하게 남겨둠.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;재로그인 백그라운드 지연 지급&lt;/strong&gt;: 유저가 다음에 재로그인하면 해당 플래그를 자동으로 스캔해서. 백그라운드 지연 지급(Late Delivery) 로직이 누락된 재화를 알아서 채워줌.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;결과&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;경매장 데이터 정합성 100% 보장&lt;/strong&gt;: 대규모 동시 입찰 상황에서도 아이템 소유권이랑 재화 트랜잭션 꼬임 없이 안정적으로 유지함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;결제 누수 발생률 0% 수렴&lt;/strong&gt;: 비정상 종료나 통신 단절로 빠진 재화를 재로그인 지연 지급 파이프라인이 자동으로 복구해 줌.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;운영·CS 비용 절감&lt;/strong&gt;: 예전 같으면 수동으로 로그 뒤져서 복구하던 건들이 자동화 파이프라인으로 대체되면서. 결제 관련 운영 리소스랑 CS 인입이 확 줄었음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;결제랑 재화는 한 번 사고 나면 수습하는 데 시간이 몇 배로 깨지더라. 미리 복구 경로까지 설계해 두는 게 결국 제일 아끼는 길임.&lt;/p&gt;
+</content:encoded></item><item><title>GameLift 대신 자체 DDS 오토스케일러를 직접 구축한 기록</title><link>https://karyurid.github.io/posts/custom-game-server-autoscaler/</link><guid isPermaLink="true">https://karyurid.github.io/posts/custom-game-server-autoscaler/</guid><description>1 프로세스 N 세션 구조의 Stateful 게임 서버에서 GameLift와 표준 Kubernetes의 한계를 넘어 EventBridge·SQS 기반 자체 오토스케일러를 구축하고 비용을 50~70% 절감한 경험.</description><pubDate>Wed, 23 Dec 2026 05:11:00 GMT</pubDate><content:encoded>&lt;p&gt;게임 서버 오토스케일링 얘기 나오면 보통 AWS GameLift나 Kubernetes부터 떠올리게 됨.
+우리도 처음엔 당연히 관리형 솔루션으로 편하게 가려고 했거든. 근데 막상 붙여보니까 구조가 안 맞아서. 결국 자체 DDS 오토스케일러(&lt;code&gt;dds-autoscaler&lt;/code&gt;)를 직접 만들게 됐음.&lt;/p&gt;
+&lt;h2&gt;왜 GameLift랑 표준 K8s가 안 맞았나.?&lt;/h2&gt;
+&lt;p&gt;이유는 꽤 명확했음.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;AWS GameLift 모델 충돌&lt;/strong&gt;: 프로젝트의 Dedicated Server(DDS)는 &lt;strong&gt;&lt;code&gt;1 프로세스 N 세션&lt;/code&gt;&lt;/strong&gt; 구조였는데. GameLift의 기본 모델은 &lt;strong&gt;&lt;code&gt;1 프로세스 1 세션&lt;/code&gt;&lt;/strong&gt; 기반이라 구조 자체가 정면으로 부딪히더라.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;표준 Kubernetes 스케줄러 한계&lt;/strong&gt;: 그래서 K8s 기반 오토스케일링도 검토해 봤음. 근데 Stateful 게임 서버 특성상 파드 하나 내릴 때 진행 중인 세션을 어떻게 보호할지. 부하에 따라 어느 프로세스로 유저를 배치할지 같은 세밀한 제어 요구사항을 표준 K8s 스케줄링만으로는 맞추기 어렵다는 결론이 났음.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;괜히 안 맞는 도구에 억지로 끼워 맞추느니. 우리 세션 모델에 딱 맞는 제어 파이프라인을 직접 짜는 게 낫겠다 싶더라. (처음엔 &quot;이걸 진짜 직접 만드나.?&quot; 싶긴 했는데. ㅋ)&lt;/p&gt;
+&lt;h2&gt;자체 오토스케일러 아키텍처&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;./autoscaler-architecture.svg&quot; alt=&quot;자체 DDS 오토스케일러 아키텍처&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;핵심 흐름은 &lt;strong&gt;&lt;code&gt;EventBridge → Lambda → SNS → SQS → 커스텀 리스너&lt;/code&gt;&lt;/strong&gt; 파이프라인임.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;AWS EventBridge가 &lt;code&gt;EC2 Spot Interruption Warning&lt;/code&gt;이랑 &lt;code&gt;Rebalance Recommendation&lt;/code&gt; 이벤트를 감지함.&lt;/li&gt;
+&lt;li&gt;AWS Lambda가 해당 EC2의 태그(&lt;code&gt;CLUSTER&lt;/code&gt;, &lt;code&gt;AUTO_SCALE_GROUP&lt;/code&gt;, &lt;code&gt;TYPE&lt;/code&gt;)를 조회해서 이벤트에 메타데이터를 붙임.&lt;/li&gt;
+&lt;li&gt;Amazon SNS가 &lt;code&gt;CLUSTER&lt;/code&gt; 태그를 기준으로 대상 클러스터별 SQS 큐로 메시지를 팬아웃함.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;dds-autoscaler&lt;/code&gt; 리더 인스턴스가 자기 클러스터 SQS 큐를 폴링하고. 회수 예정 인스턴스를 &lt;code&gt;dds-manager&lt;/code&gt;와 연동해 &lt;strong&gt;할당 풀에서 즉시 제외(Drain)&lt;/strong&gt; 처리함.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;MongoDB Atlas&lt;/code&gt;에는 세션·패키지 메타데이터와 인스턴스·버전 상태를 저장하고. &lt;code&gt;S3&lt;/code&gt;에는 Presigned URL 기반 패키지 배포랑 AWS SSM을 통한 실시간 로그 동기화를 붙임. &lt;code&gt;Jenkins&lt;/code&gt;로는 DDS 빌드·버전 전환을 자동화함.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;dds-manager&lt;/code&gt;와 DDS 프로세스 사이는 **WebSocket(Protobuf)**으로 연결돼 있어서. 각 프로세스의 헬스(Ping)랑 현재 세션 수, 좀비 프로세스 여부를 실시간으로 확인함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;해결 전략 5가지&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;세션 할당 최적화&lt;/strong&gt;: 단순 라운드 로빈이 아니라 각 DDS 프로세스의 부하 상태(&lt;code&gt;1 프로세스 N 세션&lt;/code&gt;)를 기준으로 커스텀 유저 배치 로직을 구현함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Spot 인스턴스 적극 활용&lt;/strong&gt;: 온디맨드 대비 70~90% 저렴한 Spot 인스턴스를 기본 축으로 두고. 안정성 확보용 온디맨드와 혼합 운용하는 구조를 잡음.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;이중 이벤트 감지&lt;/strong&gt;: 회수 위험이 높아지는 시점의 &lt;code&gt;Rebalance Recommendation&lt;/code&gt; 신호로 선제 차단하고. 실제 회수 2분 전 &lt;code&gt;Interruption Warning&lt;/code&gt; 신호로 Graceful Shutdown을 수행함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;분산 이벤트 처리&lt;/strong&gt;: &lt;code&gt;EventBridge → SQS → 백엔드 리스너&lt;/code&gt; 파이프라인으로 회수 예정 인스턴스를 즉시 &lt;strong&gt;할당 풀에서 제외&lt;/strong&gt;해 신규 유저 유입을 원천 차단함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;운영 자동화&lt;/strong&gt;: AWS SSM 연동으로 DDS 로그를 S3에 실시간 동기화하고. 응답 없거나 꼬인 좀비 프로세스를 자동으로 감지·정리하게 만듦.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;결과&lt;/h2&gt;
+&lt;p&gt;외부 관리형 솔루션으로는 풀기 어려웠던 &lt;code&gt;1 프로세스 N 세션&lt;/code&gt; DDS 운영 체계를 독립적으로 세울 수 있었음.&lt;/p&gt;
+&lt;p&gt;특히 &lt;strong&gt;&lt;code&gt;CAPACITY_OPTIMIZED_PRIORITIZED&lt;/code&gt;&lt;/strong&gt; 전략으로 Spot 인스턴스를 안착시킨 뒤 온디맨드랑 혼합 운용하는 구조로 전환하면서. 온디맨드 전용 대비 &lt;strong&gt;월간 인프라 비용을 50~70% 절감&lt;/strong&gt;하는 성과를 거둠.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+Spot 인스턴스 회수 신호가 떨어졌을 때 &lt;strong&gt;진행 중인 유저 세션을 어떻게 안 끊고 마무리했는지&lt;/strong&gt;는 [[spot-instance-availability-and-session-protection/index|별도 트러블슈팅 글]]로 자세히 정리해 뒀음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;결국 &quot;남들이 많이 쓰는 도구&quot;보다 &quot;우리 워크로드 모델에 맞는 구조&quot;를 고르는 게 제일 중요한 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>멀티플레이어 게임 백엔드 전체 아키텍처 정리</title><link>https://karyurid.github.io/posts/game-backend-architecture/</link><guid isPermaLink="true">https://karyurid.github.io/posts/game-backend-architecture/</guid><description>AWS VPC 네트워크 분리부터 Pub/Sub 실시간 푸시, 매치메이킹, 자체 DDS 오토스케일링, 관측성 구성까지 멀티플레이어 게임 백엔드 전체 아키텍처 정리.</description><pubDate>Wed, 23 Dec 2026 05:10:00 GMT</pubDate><content:encoded>&lt;p&gt;예전에 정리해 둔 포트폴리오 자료들을 블로그에도 하나씩 옮겨두려고 함.
+물론 회사명이나 프로젝트명 같은 민감한 정보는 전부 익명 처리하고. 구조랑 설계 의도 위주로 담백하게 풀어봄.&lt;/p&gt;
+&lt;p&gt;첫 번째 글은 &lt;strong&gt;멀티플레이어 게임 백엔드 전체 아키텍처&lt;/strong&gt;.
+실시간 게임 세션(DDS)이랑 일반 백엔드 서비스가 한 VPC 안에 같이 돌아가는 구조라. 네트워크 경계랑 이벤트 흐름을 어떻게 나눴는지 다시 보니까 꽤 정리가 잘 돼 있더라.&lt;/p&gt;
+&lt;h2&gt;전체 구성도&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;./architecture.svg&quot; alt=&quot;멀티플레이어 게임 백엔드 전체 아키텍처&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;큰 틀은 단순함.
+좌측에 CI/CD·IaC(&lt;code&gt;Jenkins&lt;/code&gt;, &lt;code&gt;GitLab&lt;/code&gt;, &lt;code&gt;Terraform&lt;/code&gt;), 가운데 AWS VPC를 **Private Subnet(코어 백엔드)**이랑 **Public Subnet Multi-AZ(DDS)**로 딱 가르고. 우측에 외부 퍼블리셔 플랫폼이랑 AWS 관리형 서비스(&lt;code&gt;ECR&lt;/code&gt;, &lt;code&gt;CloudFront&lt;/code&gt;, &lt;code&gt;S3&lt;/code&gt;, &lt;code&gt;EventBridge&lt;/code&gt;, &lt;code&gt;SQS&lt;/code&gt;), 데이터 저장소(&lt;code&gt;MongoDB Atlas&lt;/code&gt;, &lt;code&gt;ELK&lt;/code&gt;)를 붙여둔 구조임.&lt;/p&gt;
+&lt;h2&gt;계층별 역할 한눈에 보기&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;영역&lt;/th&gt;
+&lt;th&gt;주요 컴포넌트&lt;/th&gt;
+&lt;th&gt;핵심 역할&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;CI/CD · IaC&lt;/td&gt;
+&lt;td&gt;Jenkins, GitLab, Terraform&lt;/td&gt;
+&lt;td&gt;코드 형상 관리, 빌드·배포 자동화, 인프라 선언적 관리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Private Subnet (접점·실시간)&lt;/td&gt;
+&lt;td&gt;Frontend, Pub/Sub, MatchMaking&lt;/td&gt;
+&lt;td&gt;클라이언트 요청 진입점, 대기열(Queue) 처리, 세션 할당 실시간 푸시&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Private Subnet (코어·운영)&lt;/td&gt;
+&lt;td&gt;Backend, Admin, Scheduler&lt;/td&gt;
+&lt;td&gt;핵심 게임 로직·전적 동기화, GM 어드민·오토스케일 수동 제어, 주기 배치 트리거&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Private Subnet (DDS 제어)&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;dds-autoscaler&lt;/code&gt;, &lt;code&gt;dds-manager&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;오토스케일링 그룹 상태 관리, 할당 풀 제어, DDS 세션 생명주기 및 헬스 관리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;공통 인프라 그룹&lt;/td&gt;
+&lt;td&gt;Grafana, Prometheus, Redis, Karpenter, GP3&lt;/td&gt;
+&lt;td&gt;메트릭 관측, 캐시·분산 락·Pub/Sub 기반, 노드 오토프로비저닝, 스토리지&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Public Subnet (Multi-AZ)&lt;/td&gt;
+&lt;td&gt;Dedicated Server (DDS)&lt;/td&gt;
+&lt;td&gt;실시간 인게임 세션 호스팅 (&lt;code&gt;1 프로세스 N 세션&lt;/code&gt;, Stateful)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;외부 연동·데이터·자동화&lt;/td&gt;
+&lt;td&gt;외부 퍼블리셔 API, 로그 수집, MongoDB Atlas, ELK, EventBridge/SQS, Lambda&lt;/td&gt;
+&lt;td&gt;인증·외부 연동, 통합 로그·모니터링, Spot 중단 이벤트 및 스케일 자동화&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2&gt;설계하면서 신경 쓴 포인트들&lt;/h2&gt;
+&lt;h3&gt;1. Public DDS와 Private 코어 백엔드 격리&lt;/h3&gt;
+&lt;p&gt;게임 클라이언트가 직접 UDP/TCP로 붙어야 하는 **Dedicated Server(DDS)**는 어쩔 수 없이 Public Subnet(Multi-AZ)에 뒀음.
+대신 나머지 코어 API, 매치메이킹, 어드민, 스케줄러, 오토스케일러는 전부 Private Subnet으로 밀어 넣음.&lt;/p&gt;
+&lt;p&gt;특히 &lt;code&gt;dds-manager&lt;/code&gt;를 &lt;code&gt;internal-facing&lt;/code&gt;으로 묶어둬서. 외부에서 세션 제어 API로 바로 접근하는 경로 자체를 막아뒀음. (괜히 제어면까지 열어뒀다가 사고 나면 골치 아프니까.)&lt;/p&gt;
+&lt;h3&gt;2. Pub/Sub으로 실시간 푸시와 매치메이킹 결합도 낮추기&lt;/h3&gt;
+&lt;p&gt;매칭은 비동기 대기열 기반인데. 클라이언트는 &quot;언제 잡히나.?&quot; 하면서 바로 결과를 받아야 하잖아.
+그래서 &lt;code&gt;MatchMaking&lt;/code&gt;이 세션 할당·상태 변경 이벤트를 &lt;code&gt;Pub/Sub&lt;/code&gt;으로 발행(publish)하고. &lt;code&gt;Frontend&lt;/code&gt;가 구독(subscribe)해서 클라이언트로 실시간 푸시하는 구조로 떼어냈음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;매칭 로직이 클라이언트 연결 상태를 직접 들고 있지 않아도 됨.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Scheduler&lt;/code&gt;가 주기적으로 일일 보상이나 큐 정리를 트리거하고. 유휴 DDS 정리랑 스케일링 트리거까지 같이 챙기는 흐름.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;3. WebSocket (Protobuf) 기반 DDS 제어 채널&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;dds-manager&lt;/code&gt;랑 Public Subnet의 각 DDS 프로세스 사이는 &lt;strong&gt;WebSocket + Protobuf&lt;/strong&gt;로 연결함.
+세션 생명주기 이벤트랑 헬스체크(Ping)를 가볍게 주고받으면서. 어느 프로세스에 몇 개 세션이 붙어 있는지 실시간으로 파악하는 용도.&lt;/p&gt;
+&lt;p&gt;인게임 매치가 끝나면 DDS가 &lt;code&gt;Backend&lt;/code&gt; 쪽으로 매치 결과랑 전적 데이터를 바로 동기화해 주고. 제어 신호(&lt;code&gt;dds-manager&lt;/code&gt;)랑 게임 데이터 흐름(&lt;code&gt;Backend&lt;/code&gt;)을 분리해 둔 게 운영할 때 꽤 편하더라.&lt;/p&gt;
+&lt;h3&gt;4. 공통 연동 그룹과 관측성 스택 묶어두기&lt;/h3&gt;
+&lt;p&gt;Private Subnet 안에 있는 모든 서버가 &lt;code&gt;Grafana&lt;/code&gt;, &lt;code&gt;Prometheus&lt;/code&gt;, &lt;code&gt;Redis&lt;/code&gt;, &lt;code&gt;Karpenter&lt;/code&gt;, &lt;code&gt;StorageClass (GP3)&lt;/code&gt;를 공통으로 붙어 쓰는 구조임.
+다이어그램에 화살표 일일이 그으면 거미줄 돼서 아예 &lt;code&gt;global connect group&lt;/code&gt;으로 빼놨던. ㅋ&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Karpenter + GP3&lt;/strong&gt;: 컨테이너 기반 코어 워크로드 노드 프로비저닝이랑 스토리지 표준화.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Prometheus + Grafana&lt;/strong&gt;: 서비스·DDS 메트릭 수집과 대시보드 시각화.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Redis&lt;/strong&gt;: 캐시, 분산 락, 실시간 이벤트 처리 등 공통 인메모리 계층.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;ELK Stack&lt;/strong&gt;: 분산된 서버 로그 통합 검색.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;5. 외부 퍼블리셔 플랫폼이랑 코어 로직 분리&lt;/h3&gt;
+&lt;p&gt;외부 퍼블리셔 플랫폼(외부 플랫폼 연동 API, 외부 로그 수집 시스템)이랑 붙는 구간은 아예 경계 바깥으로 명확히 분리함.
+외부 인터페이스 변경이나 장애가 생겨도 코어 게임 서버 전체로 번지지 않게 인터페이스로 감싸두는 게 마음이 편하더라.&lt;/p&gt;
+&lt;p&gt;그리고 우측 하단처럼 &lt;strong&gt;EventBridge → SQS&lt;/strong&gt;로 Spot 중단 이벤트를 받아오고. 세션 임계치 알림(&lt;code&gt;Session Alert&lt;/code&gt;)이 울리면 &lt;code&gt;AWS Lambda → Scale → Jenkins&lt;/code&gt; 흐름으로 인스턴스 스케일링을 자동으로 때리는 구조까지 붙여둠.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+이 아키텍처에서 제일 재밌고 손이 많이 갔던 파트가 &lt;a href=&quot;%60dds-autoscaler%60&quot;&gt;[custom-game-server-autoscaler/index|자체 오토스케일러]&lt;/a&gt;랑 [[spot-instance-availability-and-session-protection/index|Spot 인스턴스 가용성 방어 파이프라인]]이었음. 시리즈 다음 글들로 따로 떼서 정리해 뒀음.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;전체 그림부터 딱 그려두니까 나중에 트러블슈팅 글 쓸 때도 맥락 설명하기가 훨씬 수월한 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Antigravity IDE 모노레포에서 Kotlin 멀티모듈 정의 이동(F12) 안 될 때 해결법</title><link>https://karyurid.github.io/posts/antigravity-kotlin-multimodule-goto-definition/</link><guid isPermaLink="true">https://karyurid.github.io/posts/antigravity-kotlin-multimodule-goto-definition/</guid><description>모노레포 하위 폴더에 Gradle 멀티모듈을 둔 환경에서 Java(964) 캐시 에러 정리부터 Kotlin by JetBrains LSP, .code-workspace 멀티루트 설정으로 F12 정의 이동을 살린 기록.</description><pubDate>Wed, 23 Dec 2026 04:56:00 GMT</pubDate><content:encoded>&lt;p&gt;단일 모듈로 쓰던 &lt;code&gt;backend/&lt;/code&gt;를 Gradle 멀티모듈(&lt;code&gt;:common&lt;/code&gt;, &lt;code&gt;:apps:*&lt;/code&gt;)로 쪼개고 나서. Antigravity IDE에서 코드를 보려는데 &lt;code&gt;F12&lt;/code&gt; 정의 이동이 싹 먹통이 되어버렸더라.
+빌드나 실행은 멀쩡한데 IDE에서만 참조를 못 잡길래 한참 삽질했다가. 원인이 생각보다 단순해서 나중에 또 겪을까 봐 정리해 둠.&lt;/p&gt;
+&lt;h2&gt;발생 환경&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;항목&lt;/th&gt;
+&lt;th&gt;구성&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;IDE&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;Antigravity IDE&lt;/strong&gt; (VS Code 계열, 기본 확장 마켓플레이스: Open VSX)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;OS&lt;/td&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Backend 스택&lt;/td&gt;
+&lt;td&gt;Kotlin &lt;code&gt;2.3.21&lt;/code&gt; / Java &lt;code&gt;25&lt;/code&gt; (Amazon Corretto &lt;code&gt;jdk25.0.5_1&lt;/code&gt;) / Spring Boot &lt;code&gt;4.1.4&lt;/code&gt; / Gradle &lt;code&gt;9.3.1&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;모노레포 구조&lt;/td&gt;
+&lt;td&gt;루트(&lt;code&gt;my-project/&lt;/code&gt;) 아래 &lt;code&gt;backend/&lt;/code&gt;(Kotlin·Gradle), &lt;code&gt;daemon/&lt;/code&gt;(Go &lt;code&gt;1.25&lt;/code&gt;), &lt;code&gt;web/&lt;/code&gt;(React &lt;code&gt;19&lt;/code&gt;·TypeScript &lt;code&gt;6&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;설치된 주요 확장&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;Kotlin by JetBrains&lt;/code&gt; (공식 Kotlin LSP), &lt;code&gt;Language Support for Java(TM) by Red Hat&lt;/code&gt; (&lt;code&gt;redhat.java&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;대충 이렇게 &lt;strong&gt;모노레포 안에 백엔드 Gradle 멀티모듈&lt;/strong&gt;이 한 단계 들어가 있는 구조임.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;my-project/                # IDE에서 열었던 워크스페이스 루트
+├─ backend/                   # 실제 Gradle 멀티모듈 루트 (settings.gradle.kts)
+│  ├─ common/                 # 공통 라이브러리 모듈 (runCommonApplication 정의)
+│  └─ apps/
+│     ├─ app-a/          # :common을 의존하는 실행 앱 모듈
+│     └─ app-b/
+├─ daemon/                    # Go 데몬 (go.mod)
+└─ web/                       # React + Vite 프론트엔드 (package.json)
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;어떤 문제가 생겼나.?&lt;/h2&gt;
+&lt;p&gt;리팩터링 끝나고 IDE를 딱 열었는데. 3가지가 한꺼번에 터져 있더라.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;:apps:app-a&lt;/code&gt;에서 &lt;code&gt;:common&lt;/code&gt; 모듈에 둔 함수(&lt;code&gt;runCommonApplication&lt;/code&gt;)로 &lt;strong&gt;참조 추적 / 정의 이동(&lt;code&gt;F12&lt;/code&gt;) 불가&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;@SpringBootApplication&lt;/code&gt;, &lt;code&gt;@RestController&lt;/code&gt; 같은 외부 Spring 어노테이션도 정의를 못 찾음&lt;/li&gt;
+&lt;li&gt;문제(Problems) 패널에 예전 단일 모듈 시절의 빌드 패스 에러 5개가 그대로 남아 있음&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;문제 패널을 열어보면 이런 &lt;code&gt;Java(964)&lt;/code&gt; / &lt;code&gt;Java(0)&lt;/code&gt; 에러가 계속 떠 있었고.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;Project &apos;my-project-backend&apos; is missing required source folder: &apos;src/main/kotlin&apos; Java(964)
+Project &apos;my-project-backend&apos; is missing required source folder: &apos;src/main/resources&apos; Java(964)
+Project &apos;my-project-backend&apos; is missing required source folder: &apos;src/test/kotlin&apos; Java(964)
+Project &apos;my-project-backend&apos; is missing required source folder: &apos;src/test/resources&apos; Java(964)
+The project cannot be built until build path errors are resolved Java(0)
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;@SpringBootApplication&lt;/code&gt;에 커서를 올려봐도 시맨틱 하이라이팅조차 안 입혀지고. &lt;code&gt;&apos;SpringBootApplication&apos;에 대한 정의를 찾을 수 없습니다.&lt;/code&gt;라는 툴팁만 띡 뜨더라.&lt;/p&gt;
+&lt;h2&gt;원인이 뭐였나.?&lt;/h2&gt;
+&lt;p&gt;처음에는 &lt;code&gt;build.gradle.kts&lt;/code&gt; 의존성을 잘못 적었나 싶어서 계속 들여다봤는데. 코드 문제가 아니었음.
+알고 보니 &lt;strong&gt;IDE 언어 서버(LSP) 동작 방식이랑 오래된 캐시 2가지&lt;/strong&gt;가 겹친 거더라.&lt;/p&gt;
+&lt;h3&gt;1. Java 언어 서버(&lt;code&gt;redhat.java&lt;/code&gt;)에 남은 이전 단일 모듈 캐시&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;backend/&lt;/code&gt;를 멀티모듈로 바꾸면서 &lt;code&gt;backend/src/main/kotlin&lt;/code&gt; 같은 디렉터리가 사라졌음.&lt;/li&gt;
+&lt;li&gt;근데 &lt;code&gt;redhat.java&lt;/code&gt;가 이전 프로젝트 이름(&lt;code&gt;my-project-backend&lt;/code&gt;)의 워크스페이스 캐시를 그대로 붙들고 있어서 &lt;code&gt;missing required source folder&lt;/code&gt; 에러(&lt;code&gt;Java(964)&lt;/code&gt;)를 계속 띄우는 상황.&lt;/li&gt;
+&lt;li&gt;게다가 &lt;code&gt;redhat.java&lt;/code&gt;는 &lt;code&gt;.java&lt;/code&gt; 파일 전용이라. 저 에러를 지워도 &lt;code&gt;.kt&lt;/code&gt; 정의 이동은 별도 Kotlin LSP가 제대로 돌아야 살아남.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;2. 열린 워크스페이스 루트(&lt;code&gt;my-project/&lt;/code&gt;) ≠ Gradle 루트(&lt;code&gt;backend/&lt;/code&gt;)&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Antigravity IDE에서 열어둔 최상위 폴더는 모노레포 루트(&lt;code&gt;my-project/&lt;/code&gt;)였고. 정작 &lt;code&gt;settings.gradle.kts&lt;/code&gt;는 한 단계 아래인 &lt;code&gt;my-project/backend/&lt;/code&gt;에 있었음.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;Kotlin by JetBrains&lt;/code&gt; LSP는 열린 워크스페이스 루트에 &lt;code&gt;settings.gradle.kts&lt;/code&gt;가 있어야&lt;/strong&gt; Gradle 프로젝트로 인식하고. 멀티모듈 의존성(&lt;code&gt;project(&quot;:common&quot;)&lt;/code&gt;)이랑 외부 JAR(&lt;code&gt;spring-boot&lt;/code&gt;, &lt;code&gt;spring-web&lt;/code&gt;)을 인덱싱함.&lt;/li&gt;
+&lt;li&gt;최상위에서 Gradle 설정을 못 찾으니까 &lt;code&gt;.kt&lt;/code&gt; 파일들이 걍 프로젝트 밖 일반 파일 취급이 된 거 같아.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;해결 과정&lt;/h2&gt;
+&lt;h3&gt;1. 오래된 Java 언어 서버 캐시 비우기&lt;/h3&gt;
+&lt;p&gt;일단 거슬리는 빌드 패스 에러부터 털어냄.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;명령 팔레트 열기 (&lt;code&gt;Ctrl + Shift + P&lt;/code&gt;)&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;Java: Clean Java Language Server Workspace&lt;/code&gt;&lt;/strong&gt; 실행&lt;/li&gt;
+&lt;li&gt;우측 하단 알림에서 &lt;strong&gt;&lt;code&gt;Reload and delete&lt;/code&gt;&lt;/strong&gt; 클릭&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;이것만 해줘도 문제 패널의 &lt;code&gt;Java(964)&lt;/code&gt; / &lt;code&gt;Java(0)&lt;/code&gt; 에러 5개는 깔끔하게 사라지더라.&lt;/p&gt;
+&lt;h3&gt;2. Kotlin 공식 LSP 확장 상태 확인&lt;/h3&gt;
+&lt;p&gt;확장 탭(&lt;code&gt;Ctrl + Shift + X&lt;/code&gt;, Open VSX 마켓플레이스)에서 &lt;code&gt;kotlin&lt;/code&gt;을 검색해 설치 상태를 확인했음.
+하단 상태바 보니까 빨간 에러가 &lt;code&gt;0&lt;/code&gt;(&lt;code&gt;Java: Ready&lt;/code&gt;)으로 정리돼 있고. 맨 위의 &lt;strong&gt;&lt;code&gt;Kotlin by JetBrains&lt;/code&gt;&lt;/strong&gt; 공식 확장도 정상 활성화(&lt;code&gt;60ms&lt;/code&gt;) 상태더라.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;mathiasfrohlich.Kotlin&lt;/code&gt;은 문법 강조 전용이라 정의 이동 기능이 없고. 구버전 비공식 &lt;code&gt;fwcd.kotlin&lt;/code&gt;은 Gradle 9 / JDK 25 멀티모듈에서 자주 깨지더라. 공식 &lt;strong&gt;&lt;code&gt;Kotlin by JetBrains&lt;/code&gt;&lt;/strong&gt; 확장 쓰는 게 속 편함. (괜히 다른 거 깔았다가 시간 날릴 뻔. ㅋ)&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h3&gt;3. &lt;code&gt;.code-workspace&lt;/code&gt; 멀티루트 워크스페이스로 모노레포 정리&lt;/h3&gt;
+&lt;p&gt;확장은 멀쩡했으니 남은 건 &lt;strong&gt;워크스페이스 루트 위치&lt;/strong&gt;뿐이었음.
+실제로 메뉴에서 &lt;code&gt;파일 &amp;gt; 작업 영역에 폴더 추가...&lt;/code&gt;로 &lt;code&gt;backend/&lt;/code&gt;를 하나 붙여주자마자 &lt;code&gt;runCommonApplication&lt;/code&gt;이랑 &lt;code&gt;@SpringBootApplication&lt;/code&gt; 정의 이동이 바로 살아나더라.&lt;/p&gt;
+&lt;p&gt;근데 그냥 폴더만 추가하면 은근 불편한 게 두 가지 있음.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;탐색기랑 검색(&lt;code&gt;Ctrl + P&lt;/code&gt;, &lt;code&gt;Ctrl + Shift + F&lt;/code&gt;)에서 &lt;code&gt;backend/&lt;/code&gt; 파일이 &lt;strong&gt;루트와 하위 폴더에 두 번씩 중복 표시&lt;/strong&gt;됨&lt;/li&gt;
+&lt;li&gt;에디터를 닫았다 다시 열면 임시 작업 영역 구성이 날아감&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;그래서 아예 프로젝트 루트에 &lt;strong&gt;&lt;code&gt;my-project.code-workspace&lt;/code&gt;&lt;/strong&gt; 파일을 만들어서. &lt;code&gt;backend&lt;/code&gt;, &lt;code&gt;daemon&lt;/code&gt;, &lt;code&gt;web&lt;/code&gt;, &lt;code&gt;root(.)&lt;/code&gt;를 각자 독립 루트로 나누고. &lt;code&gt;root&lt;/code&gt; 아래에 겹치는 폴더는 &lt;code&gt;files.exclude&lt;/code&gt; / &lt;code&gt;search.exclude&lt;/code&gt;로 가려뒀음.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;{
+  &quot;folders&quot;: [
+    {
+      &quot;name&quot;: &quot;backend (Kotlin · Gradle)&quot;,
+      &quot;path&quot;: &quot;backend&quot;
+    },
+    {
+      &quot;name&quot;: &quot;daemon (Go)&quot;,
+      &quot;path&quot;: &quot;daemon&quot;
+    },
+    {
+      &quot;name&quot;: &quot;web (React · TypeScript)&quot;,
+      &quot;path&quot;: &quot;web&quot;
+    },
+    {
+      &quot;name&quot;: &quot;root (공통 문서 · 설정)&quot;,
+      &quot;path&quot;: &quot;.&quot;
+    }
+  ],
+  &quot;settings&quot;: {
+    &quot;java.import.gradle.java.home&quot;: &quot;C:\\Program Files\\Amazon Corretto\\jdk25.0.5_1&quot;,
+    &quot;java.compile.nullAnalysis.mode&quot;: &quot;automatic&quot;,
+    &quot;files.exclude&quot;: {
+      &quot;backend&quot;: true,
+      &quot;daemon&quot;: true,
+      &quot;web&quot;: true
+    },
+    &quot;search.exclude&quot;: {
+      &quot;backend&quot;: true,
+      &quot;daemon&quot;: true,
+      &quot;web&quot;: true
+    }
+  }
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!TIP]
+멀티루트 워크스페이스에서 &lt;code&gt;files.exclude&lt;/code&gt; / &lt;code&gt;search.exclude&lt;/code&gt; 상대 경로는 &lt;strong&gt;각 워크스페이스 폴더의 루트 기준&lt;/strong&gt;으로 먹힘. 그래서 &lt;code&gt;&quot;backend&quot;: true&lt;/code&gt;로 적어두면 &lt;code&gt;root(.)&lt;/code&gt; 아래의 &lt;code&gt;backend&lt;/code&gt;만 숨겨지고. 독립 루트로 등록한 &lt;code&gt;backend&lt;/code&gt; 폴더 자체는 멀쩡하게 잘 보임.&lt;/p&gt;
+&lt;p&gt;기존 &lt;code&gt;.vscode/settings.json&lt;/code&gt;에 적어둔 JDK 25 경로(&lt;code&gt;java.import.gradle.java.home&lt;/code&gt;)도 &lt;code&gt;.code-workspace&lt;/code&gt;의 &lt;code&gt;settings&lt;/code&gt;에 같이 넣어두면. &lt;code&gt;backend&lt;/code&gt; 루트에서도 Gradle JDK 폴백 경고가 안 뜨더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;이제 메뉴에서 **&lt;code&gt;파일(File) &amp;gt; 파일에서 작업 영역 열기...(Open Workspace from File...)&lt;/code&gt;**로 &lt;code&gt;my-project.code-workspace&lt;/code&gt;를 열어주면 끝.&lt;/p&gt;
+&lt;h2&gt;정리 (3줄 요약)&lt;/h2&gt;
+&lt;p&gt;이렇게 맞추고 나니 &lt;code&gt;:apps:app-a&lt;/code&gt; ↔ &lt;code&gt;:common&lt;/code&gt; 멀티모듈 심볼 추적(&lt;code&gt;runCommonApplication&lt;/code&gt;)은 물론이고. &lt;code&gt;@SpringBootApplication&lt;/code&gt;, &lt;code&gt;@RestController&lt;/code&gt; 같은 외부 Spring JAR 내부 정의 이동(&lt;code&gt;F12&lt;/code&gt; / &lt;code&gt;Ctrl+클릭&lt;/code&gt;)까지 잘 됨. &lt;code&gt;daemon/&lt;/code&gt;(&lt;code&gt;go.mod&lt;/code&gt;)이랑 &lt;code&gt;web/&lt;/code&gt;(&lt;code&gt;package.json&lt;/code&gt;)도 각자 독립 루트로 잡혀서 탐색기·검색 중복까지 깔끔하게 사라졌고.&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;단일 모듈 → 멀티모듈 전환 뒤 &lt;code&gt;Java(964)&lt;/code&gt;가 남아 있다면 **&lt;code&gt;Java: Clean Java Language Server Workspace&lt;/code&gt;**로 캐시부터 비우기.&lt;/li&gt;
+&lt;li&gt;Antigravity IDE(Open VSX)에서 &lt;code&gt;.kt&lt;/code&gt; 정의 이동은 Java 확장이 아니라 &lt;strong&gt;&lt;code&gt;Kotlin by JetBrains&lt;/code&gt; 공식 LSP&lt;/strong&gt;가 담당함.&lt;/li&gt;
+&lt;li&gt;모노레포에서 &lt;code&gt;settings.gradle.kts&lt;/code&gt;가 하위 폴더(&lt;code&gt;backend/&lt;/code&gt;)에 있다면. &lt;strong&gt;&lt;code&gt;.code-workspace&lt;/code&gt; 멀티루트 + &lt;code&gt;files.exclude&lt;/code&gt; 중복 숨김&lt;/strong&gt;으로 정리하면 딱 깔끔함.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;모노레포에서 IDE가 계속 바보 될 때는. 코드보다 워크스페이스 루트부터 한 번 의심해 보는 게 빠른 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>2027 안원잘부 다이어리 [미나미] 언박싱 후기</title><link>https://karyurid.github.io/posts/2027-anwonjalbu-diary-minami/</link><guid isPermaLink="true">https://karyurid.github.io/posts/2027-anwonjalbu-diary-minami/</guid><description>1차 물량으로 받아본 2027 안원잘부 다이어리 [미나미] (THE SCENT OF 2027 · 百花繚乱) 패키지 언박싱과 구성품 기록.</description><pubDate>Tue, 22 Dec 2026 06:54:00 GMT</pubDate><content:encoded>&lt;p&gt;개발 글만 쓰기엔 좀 심심해서. 이번엔 블로그 첫 리뷰 글로 방금 받아본 다이어리 언박싱을 남겨보려고 함.
+연말이라 내년 다이어리를 하나 들였는데. 생각보다 패키지 디테일이 좋아서 그냥 뜯고 넘기기엔 아깝더라.&lt;/p&gt;
+&lt;h2&gt;기본 정보&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;항목&lt;/th&gt;
+&lt;th&gt;내용&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;제품명&lt;/td&gt;
+&lt;td&gt;2027 안원잘부 다이어리 [미나미] (&lt;code&gt;THE SCENT OF 2027 · 百花繚乱&lt;/code&gt;)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;수령일&lt;/td&gt;
+&lt;td&gt;2026-12-22 (1차 물량)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;주요 구성품&lt;/td&gt;
+&lt;td&gt;하드 패키지 박스, 개봉 안내지, 다이어리 본품, 2027 뽈록 스티커, 포토카드 팩(3장)&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;한 줄 요약&lt;/td&gt;
+&lt;td&gt;택배 상자부터 패키지 마감까지 디테일이 기대 이상이었던 팬 굿즈 다이어리&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2&gt;구매 계기&lt;/h2&gt;
+&lt;p&gt;평소 안원잘부 팬이기도 하고. 마침 연말 굿즈 겸 2027년 다이어리로 나와서 자연스럽게 구매하게 됐음.
+여러 버전 중에서 &lt;code&gt;[미나미]&lt;/code&gt;를 고른 이유는. &lt;code&gt;百花繚乱(백화요란)&lt;/code&gt;의 의미가 너무 마음에 들었음.&lt;/p&gt;
+&lt;p&gt;**백화요란(百花繚乱)**은 온갖 꽃이 흐드러지게 만발해 피어난 모습을 뜻하는 말인데. 비유적으로는 저마다 다른 개성이나 재능, 좋은 일들이 한데 어우러져 화려하게 피어난다는 의미로도 쓰이더라.
+2027년 한 해를 기록할 다이어리에 딱 어울리는 키워드 같아서. 고민 없이 바로 이쪽으로 결정함.&lt;/p&gt;
+&lt;h2&gt;언박싱 &amp;amp; 구성품&lt;/h2&gt;
+&lt;h3&gt;1. 택배 상자와 개봉 안내지&lt;/h3&gt;
+&lt;p&gt;&lt;img src=&quot;./01-delivery-box.jpg&quot; alt=&quot;2027 안원잘부 다이어리 미나미 택배 상자&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;일단 택배 상자부터 신경 쓴 티가 바로 나더라.
+박스 윗면에 &lt;code&gt;안녕하세요 원이입니다 (안전배송) 잘부탁드립니다♥&lt;/code&gt; 문구랑 로고가 크게 인쇄돼 있어서. 뜯기 전부터 기분이 좀 좋아지는 느낌. (송장은 혹시 몰라서 개인정보 부분만 모자이크 처리해 둠. ㅋ)&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;./02-unboxing-guide.jpg&quot; alt=&quot;래핑 개봉 전 촬영 안내지&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;상자를 열면 제일 먼저 보이는 게 이 안내지임.
+&quot;쉿! 자자, 중재장 말에 모두 주목!&quot; 하면서 래핑 뜯기 전에 영상부터 찍으라고 알려주는데. 그냥 딱딱한 주의사항 종이가 아니라 안원잘부에서 나왔던 메이 캐릭터 일러스트까지 넣어서 귀엽게 뽑아놨더라. 포토카드 누락이나 파손 대비용 안내도 깔끔하게 정리돼 있고.&lt;/p&gt;
+&lt;h3&gt;2. 패키지 외관 (&lt;code&gt;THE SCENT OF 2027 · 百花繚乱&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;&lt;img src=&quot;./03-package-box.jpg&quot; alt=&quot;THE SCENT OF 2027 백화요란 미나미 패키지 박스&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;비닐 래핑 상태로 본 패키지 박스.
+차분한 청회색 톤에 살짝 빈티지한 질감이 깔려 있고. 가운데 &lt;code&gt;THE SCENT OF 2027&lt;/code&gt;이랑 &lt;code&gt;百花繚乱(백화요란)&lt;/code&gt; 각인이 들어가 있음. 아래쪽 &lt;code&gt;MINAMI&apos;S RECORDS&lt;/code&gt;는 빛 받으면 홀로그램처럼 반짝이는데. 전체적으로 과하지 않고 되게 깔끔하게 빠졌더라.&lt;/p&gt;
+&lt;h3&gt;3. 박스 오픈과 기본 구성품&lt;/h3&gt;
+&lt;p&gt;&lt;img src=&quot;./04-components-cover.jpg&quot; alt=&quot;박스 오픈 후 뽈록 스티커, 홀로그램 포토카드 팩, 다이어리 본품&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;뚜껑을 열면 왼쪽 안쪽에 &lt;code&gt;안녕하세요 미나미입니다 / 잘 부탁드립니다&lt;/code&gt; 문구가 딱 반겨줌. 이런 소소한 디테일이 은근 만족감을 크게 올려주는 듯. 추가로 뚜껑을 여는데 거기에 자석도 들어가있는듯.????&lt;/p&gt;
+&lt;p&gt;오른쪽 박스 안에는 다이어리 본품 위로 &lt;strong&gt;안원잘부 2027 뽈록 스티커&lt;/strong&gt;랑 홀로그램 포토카드 팩이 가지런히 들어 있었음.
+스티커는 엠보싱 느낌의 도톰한 재질에 깨알 같은 문구들이랑 일러스트가 잔뜩 들어가 있고. 그 아래로 보이는 다이어리 본품 표지도 박스랑 톤을 맞춘 청회색 패브릭 질감에 &lt;code&gt;百花繚乱&lt;/code&gt; 각인이 들어가 있어서 마감이 탄탄해 보이더라.&lt;/p&gt;
+&lt;h3&gt;4. 포토카드 3종 개봉 결과&lt;/h3&gt;
+&lt;p&gt;&lt;img src=&quot;./05-photocards.jpg&quot; alt=&quot;포토카드 3종 개봉 결과 - 문하생 원이, 똥머리 리트, 양키 미나미&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;홀로그램 팩을 뜯어보니 포토카드가 3장 나왔음. 별 5개짜리도 있다던거 같은데... 역시 될놈될인가.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;문하생 원이 (B)&lt;/strong&gt; — &lt;code&gt;센세 몰래 자기 ★★★☆☆&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;똥머리 리트 (B)&lt;/strong&gt; — &lt;code&gt;너도? 나도! ★★★☆☆&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;양키 미나미 (C)&lt;/strong&gt; — &lt;code&gt;오빠 돈 없어? ★★☆☆☆&lt;/code&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;카드마다 콘셉트 이름이랑 별점, 짧은 설명 문구까지 게임 카드처럼 적혀 있어서 보는 재미가 있더라. 원이·리트·미나미가 겹치지 않고 한 장씩 골고루 나와서 나름 깔끔한 결과였던 거 같아. ㅎ&lt;/p&gt;
+&lt;h2&gt;소감 및 총평&lt;/h2&gt;
+&lt;p&gt;사실 굿즈 다이어리라고 하면 본품만 대충 담아 오는 경우도 가끔 있는데. 이번 2027 안원잘부 다이어리는 택배 상자 문구부터 안내지, 패키지 박스, 내부 문구까지 &lt;strong&gt;뜯는 과정 자체의 디테일과 마감이 기대 이상&lt;/strong&gt;이었음.&lt;/p&gt;
+&lt;p&gt;일단 이번 글은 구성품 언박싱 위주로 여기까지 정리해 두고. 나중에 다이어리 속지(내지)까지 펼쳐서 본격적으로 쓰기 시작하면 실사용 후기도 한 번 이어서 남겨볼까 싶네. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>Git sparse-checkout으로 필요한 폴더만 체크아웃하기</title><link>https://karyurid.github.io/posts/git-sparse-checkout/</link><guid isPermaLink="true">https://karyurid.github.io/posts/git-sparse-checkout/</guid><description>하나의 저장소에서 기기나 OS에 따라 필요한 폴더만 골라 받거나 특정 폴더만 빼두는 git sparse-checkout 정리.</description><pubDate>Tue, 22 Dec 2026 04:48:00 GMT</pubDate><content:encoded>&lt;p&gt;하나의 저장소(모노레포)에 백엔드(&lt;code&gt;backend/&lt;/code&gt;), 웹(&lt;code&gt;web/&lt;/code&gt;), 데몬(&lt;code&gt;daemon/&lt;/code&gt;), iOS 앱(&lt;code&gt;ios-app/&lt;/code&gt;)까지 다 같이 넣어두고 작업하다 보면. 기기마다 굳이 다 펼쳐둘 필요는 없는데 싶을 때가 있더라.
+예를 들어 Windows PC에서는 &lt;code&gt;ios-app/&lt;/code&gt;을 어차피 빌드도 못 하니까 빼두고 싶고. Mac에서는 반대로 &lt;code&gt;ios-app/&lt;/code&gt;만 받아서 쓰면 딱 깔끔한데.&lt;/p&gt;
+&lt;p&gt;저장소를 쪼개자니 관리가 귀찮고. 그냥 다 받자니 폴더가 지저분하고..
+이럴 때 &lt;code&gt;git sparse-checkout&lt;/code&gt;을 쓰면 나름 깔끔하게 해결되더라. 나중에 또 까먹을까 봐 자주 쓰는 명령어 위주로 정리해 둠. (매번 옵션이 헷갈리네. ㅋ)&lt;/p&gt;
+&lt;h2&gt;git sparse-checkout은 어떻게 동작하나.?&lt;/h2&gt;
+&lt;p&gt;거창한 기능은 아니고. 그냥 내 작업 폴더에 어떤 디렉터리만 파일로 풀어둘지 정하는 기능인 거 같아.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;저장소 내용이나 커밋 히스토리는 그대로 남아 있음. 안 받는 폴더만 작업 디렉터리에 안 보일 뿐.&lt;/li&gt;
+&lt;li&gt;커밋이나 &lt;code&gt;pull&lt;/code&gt;, &lt;code&gt;push&lt;/code&gt;는 평소랑 똑같이 하면 됨. 다른 기기에서 제외된 폴더를 고쳐서 올려도 &lt;code&gt;pull&lt;/code&gt;은 정상적으로 받아지고. 내 화면에만 안 나타나는 구조.&lt;/li&gt;
+&lt;li&gt;설정은 그 기기의 &lt;code&gt;.git&lt;/code&gt; 안에만 저장돼서. 원격 저장소나 다른 사람 환경에는 영향이 없음.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Windows PC랑 Mac을 번갈아 쓰는 상황을 가정하면 대충 이런 식으로 나누게 됨.&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;환경&lt;/th&gt;
+&lt;th&gt;체크아웃할 폴더&lt;/th&gt;
+&lt;th&gt;빼둘 폴더&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows PC&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;ios-app/&lt;/code&gt;을 뺀 전부&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;ios-app/&lt;/code&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Mac&lt;/td&gt;
+&lt;td&gt;최상위 파일과 &lt;code&gt;ios-app/&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;&lt;code&gt;backend/&lt;/code&gt;, &lt;code&gt;web/&lt;/code&gt;, &lt;code&gt;daemon/&lt;/code&gt; 등 나머지 폴더&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2&gt;자주 쓰는 명령어 정리&lt;/h2&gt;
+&lt;h3&gt;1. 원하는 폴더만 골라 받기 (기본 cone 모드)&lt;/h3&gt;
+&lt;p&gt;제일 단순하고 깔끔한 방식. 기본 모드(cone)로 &lt;strong&gt;받을 폴더만&lt;/strong&gt; 적어주면 됨. 이미 받아둔 저장소에서 아래처럼 실행하면 끝.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git sparse-checkout set ios-app
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;cone 모드에서는 &lt;code&gt;README.md&lt;/code&gt; 같은 최상위 루트 파일은 따로 안 적어도 늘 같이 받아지더라.
+작업하다가 다른 폴더도 필요해지면 &lt;code&gt;add&lt;/code&gt;로 하나씩 붙이면 됨.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git sparse-checkout add docs
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;2. 특정 폴더만 빼고 다 받기 (패턴 &lt;code&gt;--no-cone&lt;/code&gt; 모드)&lt;/h3&gt;
+&lt;p&gt;근데 반대로 &quot;다 받고 딱 하나만 빼고 싶은데.&quot; 싶을 때가 있음.
+기본 cone 모드는 받을 폴더를 나열하는 방식만 되더라. 그래서 제외 패턴(&lt;code&gt;!&lt;/code&gt;)을 쓰려면 &lt;code&gt;--no-cone&lt;/code&gt;을 붙여서 패턴 모드로 실행해야 함.&lt;/p&gt;
+&lt;p&gt;이미 받아둔 저장소의 Windows PowerShell에서는 이렇게 입력.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git sparse-checkout set --no-cone &apos;/*&apos; &apos;!/ios-app/&apos;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;/*&lt;/code&gt;: 일단 전부 받기.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;!/ios-app/&lt;/code&gt;: 그중에서 &lt;code&gt;ios-app/&lt;/code&gt;만 제외하기.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!NOTE]
+&lt;code&gt;--no-cone&lt;/code&gt;을 쓰면 git이 패턴 모드는 권장하지 않는다고 경고를 띄울 수 있는데. 제외 패턴 쓰려면 어쩔 수 없는 부분이고. 동작 자체는 문제없더라.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;근데 PowerShell이 아니라 Git Bash를 쓰는 경우에는 하나 더 챙겨야 할 게 있음.&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;[!WARNING]
+Windows의 &lt;strong&gt;Git Bash&lt;/strong&gt;에서 &lt;code&gt;!/ios-app/&lt;/code&gt;를 그냥 치면. MSYS가 경로를 알아서 &lt;code&gt;C:/Program Files/Git/ios-app/&lt;/code&gt; 같은 식으로 바꿔버림. (이거 모르면 은근 당황스러움.) Git Bash에서는 앞에 &lt;code&gt;MSYS_NO_PATHCONV=1&lt;/code&gt;을 꼭 붙여줘야 함.&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;pre&gt;&lt;code&gt;MSYS_NO_PATHCONV=1 git sparse-checkout set --no-cone &apos;/*&apos; &apos;!/ios-app/&apos;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;3. 처음 clone할 때부터 바로 적용하기&lt;/h3&gt;
+&lt;p&gt;이미 받은 저장소가 아니라 새로 받을 때라면.?
+&lt;code&gt;--no-checkout&lt;/code&gt;으로 일단 파일은 안 풀어두고 받은 다음에. &lt;code&gt;sparse-checkout&lt;/code&gt; 규칙부터 걸고 브랜치를 체크아웃하면 깔끔함.&lt;/p&gt;
+&lt;p&gt;Windows PowerShell에서 &lt;code&gt;ios-app/&lt;/code&gt;만 빼고 새로 받는 순서.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git clone --no-checkout https://github.com/example/my-project.git
+cd my-project
+git sparse-checkout set --no-cone &apos;/*&apos; &apos;!/ios-app/&apos;
+git checkout main
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;macOS나 Linux에서 cone 모드로 &lt;code&gt;ios-app/&lt;/code&gt;만 골라 받는 순서.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git clone --no-checkout https://github.com/example/my-project.git
+cd my-project
+git sparse-checkout set ios-app
+git checkout main
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3&gt;4. 설정 확인하고 되돌리기&lt;/h3&gt;
+&lt;p&gt;지금 어떤 규칙이 걸려 있는지 보려면 &lt;code&gt;list&lt;/code&gt;.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git sparse-checkout list
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;그냥 설정 끄고 전체 폴더를 다시 다 받고 싶으면 &lt;code&gt;disable&lt;/code&gt;을 치면 원래대로 돌아옴.&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;git sparse-checkout disable
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h2&gt;쓰면서 주의할 점&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;빼둔 폴더를 고쳐야 할 때&lt;/strong&gt;: 당연하지만 작업 폴더에 없는 파일은 바로 수정 못 함. 급하게 고칠 일이 생기면 &lt;code&gt;git sparse-checkout add &amp;lt;폴더&amp;gt;&lt;/code&gt;로 잠깐 꺼내거나 &lt;code&gt;disable&lt;/code&gt;로 풀고 작업해야 함.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;같은 이름의 폴더를 직접 만들었을 때&lt;/strong&gt;: 제외해 둔 폴더랑 똑같은 이름으로 폴더를 손으로 만들어서 파일을 넣어놔도. git은 그 폴더를 아예 안 봄. (&lt;code&gt;git status&lt;/code&gt;에도 안 잡히니까 나중에 헷갈리지 않게 조심.)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;저장소 하나에 여러 환경 코드가 같이 들어 있으면. 그냥 통째로 두고 쓰기보다 &lt;code&gt;sparse-checkout&lt;/code&gt; 한번 걸어두는 게 작업 폴더도 가볍고 나름 편한 거 같아. ㅎ&lt;/p&gt;
+</content:encoded></item><item><title>블로그를 시작하며</title><link>https://karyurid.github.io/posts/hello-karyurid-blog/</link><guid isPermaLink="true">https://karyurid.github.io/posts/hello-karyurid-blog/</guid><description>나를 소개하고, 배운 것과 관심사를 차곡차곡 기록할 개인 공간을 열었습니다.</description><pubDate>Mon, 21 Dec 2026 15:30:00 GMT</pubDate><content:encoded>&lt;p&gt;개발 기록에만 갇히지 않고, 평소 배우는 것들과 관심사, 그리고 나의 생각을 한곳에 담아 둘 개인 블로그를 새로 열었습니다.&lt;/p&gt;
+&lt;h2&gt;왜 이 공간을 만들었을까&lt;/h2&gt;
+&lt;p&gt;평소 &lt;strong&gt;Obsidian&lt;/strong&gt;에 공부한 내용과 떠오른 생각들을 정리하는 편입니다. 하지만 혼자 보는 메모장에만 쌓아 두니 시간이 지날수록 흐름이 흩어지기 쉽고, &quot;이건 누군가와 공유해도 좋겠다&quot; 싶은 내용도 그대로 묻히곤 했습니다.&lt;/p&gt;
+&lt;p&gt;그래서 개인 볼트는 지금처럼 편하게 유지하되, &lt;strong&gt;다시 꺼내 보고 싶고 남들에게도 보여 주고 싶은 글만 골라 발행하는 공간&lt;/strong&gt;을 따로 만들기로 했습니다.&lt;/p&gt;
+&lt;h2&gt;앞으로 어떤 글이 올라올까&lt;/h2&gt;
+&lt;p&gt;크게 네 가지 카테고리로 나누어 천천히 채워 갈 생각입니다.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;학습노트&lt;/strong&gt;: 공부한 개념과 핵심 정리를 읽기 좋게 다듬은 글&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;개발&lt;/strong&gt;: 직접 만들어 보며 겪은 시행착오, 환경 설정, 기록하고 싶은 코드&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;관심사&lt;/strong&gt;: 좋아하는 취미, 읽은 책, 인상 깊었던 콘텐츠와 짧은 감상&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;일상·회고&lt;/strong&gt;: 시기별 생각 정리, 배운 점, 소소한 기록&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;앞으로의 다짐&lt;/h2&gt;
+&lt;p&gt;처음부터 거창하게 꾸미기보다는 &lt;strong&gt;가볍게 쓰고 꾸준히 남기는 것&lt;/strong&gt;을 우선으로 하려 합니다. 글이 쌓일 때마다 이 공간도 함께 다듬어 나가겠습니다.&lt;/p&gt;
+&lt;p&gt;반갑습니다!&lt;/p&gt;
+</content:encoded></item></channel></rss>

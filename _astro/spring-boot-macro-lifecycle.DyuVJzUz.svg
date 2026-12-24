@@ -1,0 +1,235 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="848" viewBox="0 0 1280 848" role="img" aria-label="Spring Boot 거시적 생명주기 1단계부터 7단계 흐름도">
+  <defs>
+    <marker id="sb-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="sb-arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="sb-arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="sb-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="sb-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="sb-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .tl-label { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .zone-title { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e3a8a; }
+      .card-title { font: 700 13.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .sub-title { font: 700 12px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-sm { font: 400 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .event-text { font: 600 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #92400e; }
+      .event-blue { font: 600 9.6px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1d4ed8; }
+      .event-emerald { font: 600 10.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #065f46; }
+      .event-rose { font: 600 10.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #9f1239; }
+      .mono-sm { font: 600 10px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .edge-label { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="846" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">Spring Boot 거시적 생명주기 전체 흐름 (1~7단계)</text>
+  <text x="36" y="65" class="subtitle">SpringApplication.run() → Environment 준비 → ApplicationContextInitializer → refresh() → 기동 완료 · Graceful Shutdown</text>
+
+  <!-- Top Timeline Bar -->
+  <rect x="64" y="114" width="1152" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="64" y="114" width="288" height="10" rx="5" fill="#f59e0b"/>
+  <rect x="342" y="114" width="300" height="10" rx="0" fill="#2563eb"/>
+  <rect x="642" y="114" width="288" height="10" rx="0" fill="#059669"/>
+  <rect x="930" y="114" width="286" height="10" rx="5" fill="#e11d48"/>
+
+  <rect x="116" y="84" width="184" height="22" rx="11" fill="#d97706"/>
+  <text x="208" y="99" text-anchor="middle" class="tl-label">부팅 준비 (1~4단계)</text>
+  <circle cx="208" cy="119" r="8" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="400" y="84" width="184" height="22" rx="11" fill="#2563eb"/>
+  <text x="492" y="99" text-anchor="middle" class="tl-label">컨테이너 초기화 (5단계)</text>
+  <circle cx="492" cy="119" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="694" y="84" width="184" height="22" rx="11" fill="#059669"/>
+  <text x="786" y="99" text-anchor="middle" class="tl-label">기동 완료 · 런타임 (6단계)</text>
+  <circle cx="786" cy="119" r="8" fill="#059669" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="980" y="84" width="184" height="22" rx="11" fill="#e11d48"/>
+  <text x="1072" y="99" text-anchor="middle" class="tl-label">Graceful Shutdown (7단계)</text>
+  <circle cx="1072" cy="119" r="8" fill="#e11d48" stroke="#ffffff" stroke-width="2.5"/>
+
+  <!-- Row 1: Stages 1 to 4 -->
+  <!-- Stage 1 -->
+  <rect x="36" y="154" width="280" height="174" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="176" y="182" text-anchor="middle" class="card-title" fill="#92400e">1단계 · SpringApplication 준비</text>
+  <rect x="54" y="198" width="244" height="58" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="176" y="222" text-anchor="middle" class="mono-sm">BootstrapRegistryInitializer</text>
+  <text x="176" y="242" text-anchor="middle" class="body">가장 이른 부트스트랩 의존성 등록</text>
+  <rect x="54" y="268" width="244" height="42" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1"/>
+  <text x="176" y="286" text-anchor="middle" class="event-text">★ Event</text>
+  <text x="176" y="301" text-anchor="middle" class="event-text">ApplicationStartingEvent</text>
+
+  <!-- Stage 2 -->
+  <rect x="345" y="154" width="280" height="174" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="485" y="182" text-anchor="middle" class="card-title" fill="#92400e">2단계 · Environment 준비</text>
+  <rect x="363" y="198" width="244" height="58" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="485" y="220" text-anchor="middle" class="mono-sm">EnvironmentPostProcessor</text>
+  <text x="485" y="236" text-anchor="middle" class="body-sm">CLI → 시스템 프로퍼티 → 환경변수</text>
+  <text x="485" y="250" text-anchor="middle" class="body-sm">→ application.yml 우선순위 적재</text>
+  <rect x="363" y="268" width="244" height="42" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1"/>
+  <text x="485" y="286" text-anchor="middle" class="event-text">★ Event</text>
+  <text x="485" y="301" text-anchor="middle" class="event-text">ApplicationEnvironmentPreparedEvent</text>
+
+  <!-- Stage 3 -->
+  <rect x="654" y="154" width="280" height="174" rx="12" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.6"/>
+  <text x="794" y="182" text-anchor="middle" class="card-title" fill="#334155">3단계 · ApplicationContext 생성</text>
+  <rect x="672" y="198" width="244" height="112" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="794" y="238" text-anchor="middle" class="sub-title" fill="#475569">빈(Bean) 개수: 0개</text>
+  <text x="794" y="262" text-anchor="middle" class="body">텅 빈 컨테이너 객체만 생성된 상태</text>
+  <text x="794" y="284" text-anchor="middle" class="body-sm" fill="#64748b">아직 refresh() 호출 전</text>
+
+  <!-- Stage 4 (Highlighted Golden Time) -->
+  <rect x="963" y="154" width="281" height="174" rx="12" fill="#eef2ff" stroke="#4f46e5" stroke-width="2.2"/>
+  <rect x="1152" y="142" width="76" height="20" rx="10" fill="#4f46e5"/>
+  <text x="1190" y="156" text-anchor="middle" font-family="Pretendard Variable, Pretendard, Malgun Gothic, sans-serif" font-size="10" font-weight="700" fill="#ffffff">골든타임</text>
+  <text x="1103" y="182" text-anchor="middle" class="card-title" fill="#312e81">4단계 · ContextInitializer</text>
+  <rect x="981" y="198" width="245" height="58" rx="8" fill="#ffffff" stroke="#818cf8" stroke-width="1.3"/>
+  <text x="1103" y="219" text-anchor="middle" class="mono-sm" fill="#312e81">ApplicationContextInitializer</text>
+  <text x="1103" y="235" text-anchor="middle" class="body-sm">YAML 조회 가능 · DB 빈 생성 전</text>
+  <text x="1103" y="249" text-anchor="middle" class="body-sm">임베디드 DB / Testcontainers URL 주입</text>
+  <rect x="981" y="268" width="245" height="42" rx="8" fill="#e0e7ff" stroke="#6366f1" stroke-width="1.1"/>
+  <text x="1103" y="286" text-anchor="middle" class="event-text" fill="#3730a3">★ Event</text>
+  <text x="1103" y="301" text-anchor="middle" class="event-text" fill="#3730a3">ApplicationContextInitializedEvent</text>
+
+  <!-- Row 1 horizontal arrows -->
+  <line x1="316" y1="241" x2="343" y2="241" stroke="#d97706" stroke-width="2" marker-end="url(#sb-arrow-amber)"/>
+  <line x1="625" y1="241" x2="652" y2="241" stroke="#d97706" stroke-width="2" marker-end="url(#sb-arrow-amber)"/>
+  <line x1="934" y1="241" x2="961" y2="241" stroke="#4f46e5" stroke-width="2" marker-end="url(#sb-arrow-indigo)"/>
+
+  <!-- Connector: Stage 4 -> Stage 5 -->
+  <path d="M 1103 328 L 1103 352 L 146 352 L 146 376" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#sb-arrow-blue)"/>
+  <rect x="546" y="341" width="188" height="20" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="640" y="355" text-anchor="middle" class="edge-label" fill="#1e40af">refresh() 호출 진입</text>
+
+  <!-- Row 2: Stage 5 (ApplicationContext.refresh()) -->
+  <rect x="36" y="378" width="1208" height="204" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="58" y="407" class="zone-title">5단계 · ApplicationContext.refresh()  (Spring 핵심 초기화 구간 — AbstractApplicationContext.refresh())</text>
+
+  <!-- 5-1 -->
+  <rect x="56" y="424" width="180" height="138" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="146" y="446" text-anchor="middle" class="sub-title" fill="#1e40af">5-1. 설계도 로딩</text>
+  <text x="146" y="468" text-anchor="middle" class="body-sm">BeanDefinitionRegistry</text>
+  <text x="146" y="481" text-anchor="middle" class="body-sm">PostProcessor</text>
+  <text x="146" y="500" text-anchor="middle" class="body-sm" fill="#64748b">@ComponentScan</text>
+  <text x="146" y="513" text-anchor="middle" class="body-sm" fill="#64748b">AutoConfiguration</text>
+  <rect x="66" y="524" width="160" height="28" rx="6" fill="#dbeafe"/>
+  <text x="146" y="542" text-anchor="middle" class="event-blue">ApplicationPreparedEvent</text>
+
+  <!-- 5-2 -->
+  <rect x="254" y="424" width="180" height="138" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="344" y="446" text-anchor="middle" class="sub-title" fill="#1e40af">5-2. 설계도 수정</text>
+  <text x="344" y="472" text-anchor="middle" class="body-sm">BeanFactory</text>
+  <text x="344" y="485" text-anchor="middle" class="body-sm">PostProcessor</text>
+  <text x="344" y="508" text-anchor="middle" class="body-sm" fill="#64748b">빈 정의 메타데이터 수정</text>
+  <text x="344" y="523" text-anchor="middle" class="body-sm" fill="#64748b">${...} 플레이스홀더 준비</text>
+
+  <!-- 5-3 -->
+  <rect x="452" y="424" width="180" height="138" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="542" y="446" text-anchor="middle" class="sub-title" fill="#1e3a8a">5-3. 빈 생성 · AOP</text>
+  <text x="542" y="468" text-anchor="middle" class="body-sm">BeanPostProcessor 선등록</text>
+  <text x="542" y="485" text-anchor="middle" class="body-sm">HikariCP → Flyway → JPA</text>
+  <text x="542" y="502" text-anchor="middle" class="body-sm">@Service / @Controller + 프록시</text>
+  <rect x="462" y="524" width="160" height="28" rx="6" fill="#ffffff"/>
+  <text x="542" y="542" text-anchor="middle" class="event-blue" font-size="9">SmartInitializingSingleton</text>
+
+  <!-- 5-4 -->
+  <rect x="650" y="424" width="180" height="138" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="740" y="446" text-anchor="middle" class="sub-title" fill="#1e40af">5-4. 웹 서버 바인딩</text>
+  <text x="740" y="470" text-anchor="middle" class="body-sm">내장 Tomcat 포트 바인딩</text>
+  <text x="740" y="486" text-anchor="middle" class="body-sm">Filter · DispatcherServlet 등록</text>
+  <text x="740" y="505" text-anchor="middle" class="body-sm" fill="#64748b">(onRefresh / finishRefresh)</text>
+  <rect x="660" y="524" width="160" height="28" rx="6" fill="#dbeafe"/>
+  <text x="740" y="537" text-anchor="middle" class="event-blue" font-size="8.6">ServletWebServer</text>
+  <text x="740" y="547" text-anchor="middle" class="event-blue" font-size="8.6">InitializedEvent</text>
+
+  <!-- 5-5 -->
+  <rect x="848" y="424" width="180" height="138" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="938" y="446" text-anchor="middle" class="sub-title" fill="#1e40af">5-5. 백그라운드 구동</text>
+  <text x="938" y="474" text-anchor="middle" class="mono-sm" fill="#1e40af">SmartLifecycle.start()</text>
+  <text x="938" y="500" text-anchor="middle" class="body-sm" fill="#64748b">@Scheduled 스케줄러</text>
+  <text x="938" y="516" text-anchor="middle" class="body-sm" fill="#64748b">메시지 리스너 컨테이너</text>
+
+  <!-- 5-6 -->
+  <rect x="1046" y="424" width="180" height="138" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="1136" y="446" text-anchor="middle" class="sub-title" fill="#1e40af">5-6. 초기화 완료</text>
+  <text x="1136" y="482" text-anchor="middle" class="body-sm">ApplicationContext</text>
+  <text x="1136" y="497" text-anchor="middle" class="body-sm">refresh() 완료 알림</text>
+  <rect x="1056" y="524" width="160" height="28" rx="6" fill="#dbeafe"/>
+  <text x="1136" y="542" text-anchor="middle" class="event-blue">ContextRefreshedEvent</text>
+
+  <!-- Row 2 horizontal arrows -->
+  <line x1="236" y1="493" x2="252" y2="493" stroke="#2563eb" stroke-width="1.8" marker-end="url(#sb-arrow-blue)"/>
+  <line x1="434" y1="493" x2="450" y2="493" stroke="#2563eb" stroke-width="1.8" marker-end="url(#sb-arrow-blue)"/>
+  <line x1="632" y1="493" x2="648" y2="493" stroke="#2563eb" stroke-width="1.8" marker-end="url(#sb-arrow-blue)"/>
+  <line x1="830" y1="493" x2="846" y2="493" stroke="#2563eb" stroke-width="1.8" marker-end="url(#sb-arrow-blue)"/>
+  <line x1="1028" y1="493" x2="1044" y2="493" stroke="#2563eb" stroke-width="1.8" marker-end="url(#sb-arrow-blue)"/>
+
+  <!-- Connector: Stage 5 -> Stage 6 -->
+  <path d="M 1136 582 L 1136 604 L 228 604 L 228 626" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#sb-arrow-emerald)"/>
+
+  <!-- Row 3: Stage 6 -> Runtime -> Stage 7 -->
+  <!-- Stage 6 -->
+  <rect x="36" y="628" width="384" height="176" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="228" y="656" text-anchor="middle" class="card-title" fill="#065f46">6단계 · 기동 완료 &amp; 트래픽 개방</text>
+  <rect x="54" y="670" width="348" height="36" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="228" y="685" text-anchor="middle" class="event-emerald">① ApplicationStartedEvent</text>
+  <text x="228" y="699" text-anchor="middle" class="body-sm">+ AvailabilityChangeEvent(LivenessState.CORRECT)</text>
+  <rect x="54" y="714" width="348" height="30" rx="8" fill="#d1fae5" stroke="#34d399" stroke-width="1.1"/>
+  <text x="228" y="733" text-anchor="middle" class="mono-sm" fill="#065f46">② ApplicationRunner / CommandLineRunner</text>
+  <rect x="54" y="752" width="348" height="36" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="228" y="767" text-anchor="middle" class="event-emerald">③ ApplicationReadyEvent</text>
+  <text x="228" y="781" text-anchor="middle" class="body-sm">+ AvailabilityChangeEvent(ReadinessState.ACCEPTING_TRAFFIC)</text>
+
+  <!-- Arrow 6 -> Runtime -->
+  <line x1="420" y1="716" x2="452" y2="716" stroke="#059669" stroke-width="2" marker-end="url(#sb-arrow-emerald)"/>
+
+  <!-- Runtime -->
+  <rect x="454" y="628" width="268" height="176" rx="12" fill="#ffffff" stroke="#64748b" stroke-width="1.6" stroke-dasharray="7 5"/>
+  <text x="588" y="658" text-anchor="middle" class="card-title" fill="#0f172a">Runtime (서비스 운영)</text>
+  <rect x="476" y="676" width="224" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="588" y="694" text-anchor="middle" class="body">HTTP 요청 처리 파이프라인</text>
+  <rect x="476" y="712" width="224" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="588" y="730" text-anchor="middle" class="body">@Scheduled · @Async 작업</text>
+  <rect x="476" y="748" width="224" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="588" y="766" text-anchor="middle" class="body">트랜잭션 · 도메인 이벤트</text>
+
+  <!-- Arrow Runtime -> Stage 7 -->
+  <line x1="722" y1="716" x2="776" y2="716" stroke="#e11d48" stroke-width="2" marker-end="url(#sb-arrow-rose)"/>
+  <text x="749" y="706" text-anchor="middle" class="edge-label" fill="#be123c">SIGTERM</text>
+
+  <!-- Stage 7 -->
+  <rect x="778" y="628" width="466" height="176" rx="12" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="1011" y="656" text-anchor="middle" class="card-title" fill="#9f1239">7단계 · Graceful Shutdown (실제 doClose() 순서)</text>
+  <rect x="796" y="670" width="430" height="26" rx="6" fill="#ffffff" stroke="#fda4af" stroke-width="1.1"/>
+  <text x="1011" y="687" text-anchor="middle" class="body-sm">① ReadinessState.REFUSING_TRAFFIC → Tomcat 신규 차단 · 진행 요청 대기</text>
+  <rect x="796" y="702" width="210" height="28" rx="6" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.1"/>
+  <text x="901" y="720" text-anchor="middle" class="event-rose">② ContextClosedEvent</text>
+  <rect x="1016" y="702" width="210" height="28" rx="6" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.1"/>
+  <text x="1121" y="720" text-anchor="middle" class="event-rose">③ SmartLifecycle.stop()</text>
+  <rect x="796" y="736" width="430" height="26" rx="6" fill="#ffffff" stroke="#fda4af" stroke-width="1.1"/>
+  <text x="1011" y="753" text-anchor="middle" class="body-sm">④ 빈 역순 소멸: @PreDestroy → DisposableBean → destroyMethod (JPA → HikariCP)</text>
+  <rect x="796" y="768" width="430" height="24" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="1011" y="784" text-anchor="middle" class="body-sm" fill="#475569">⑤ JVM ShutdownHook (임베디드 DB · 외부 프로세스 정리)</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="828" class="note">※ Spring Boot 4.1 / Spring Framework 7.0 기준 · 단일 빈 미시적 생명주기(5-3단계)와 HTTP 요청 파이프라인(Runtime)은 후속 글에서 별도 정리</text>
+</svg>
