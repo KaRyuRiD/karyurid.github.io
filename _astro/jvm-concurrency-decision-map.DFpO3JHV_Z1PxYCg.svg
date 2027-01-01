@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="상황별 JVM 락과 동기화 도구 선택 지도">
+  <defs>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .badge-text { font: 700 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .card-title { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .sub-title { font: 700 12px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e293b; }
+      .body { font: 400 11.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .warn { font: 600 10.8px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #be123c; }
+      .mono { font: 700 11.5px 'JetBrains Mono', 'Consolas', monospace; fill: #0f172a; }
+      .mono-sm { font: 600 10.2px 'JetBrains Mono', 'Consolas', monospace; fill: #334155; }
+      .note { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="638" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">JVM 동시성 제어 도구 선택 지도 — 단일 프로세스 락부터 DB·분산 락 경계까지</text>
+  <text x="36" y="65" class="subtitle">공유 자원의 범위(단일 JVM vs 멀티 인스턴스)와 패턴(단순 값 · 상호 배제 · 읽기 편중 · 스레드 조율)에 따라 도구를 선택</text>
+
+  <!-- Row 1: 4 JVM Concurrency Categories -->
+  <!-- Card 1: Lock-free CAS -->
+  <rect x="36" y="92" width="286" height="340" rx="14" fill="#ffffff" stroke="#38bdf8" stroke-width="1.8"/>
+  <rect x="54" y="110" width="132" height="24" rx="12" fill="#0284c7"/>
+  <text x="120" y="126" text-anchor="middle" class="badge-text">1 · Lock-free (CAS)</text>
+  <text x="54" y="158" class="card-title">단일 값 · 플래그 · 카운터</text>
+  <text x="54" y="178" class="body">락 없이 CPU CAS 명령으로 원자 갱신</text>
+
+  <rect x="54" y="196" width="250" height="68" rx="9" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.2"/>
+  <text x="66" y="216" class="mono">AtomicInteger / Boolean</text>
+  <text x="66" y="235" class="body">시퀀스 ID, 1회 시작 플래그(CAS)</text>
+  <text x="66" y="252" class="mono-sm">compareAndSet(false, true)</text>
+
+  <rect x="54" y="276" width="250" height="68" rx="9" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.2"/>
+  <text x="66" y="296" class="mono">LongAdder</text>
+  <text x="66" y="315" class="body">고경합 통계·카운터 (내부 셀 분산)</text>
+  <text x="66" y="332" class="mono-sm">increment() / sum()</text>
+
+  <rect x="54" y="358" width="250" height="58" rx="9" fill="#fff1f2" stroke="#fecdd3" stroke-width="1.2"/>
+  <text x="66" y="378" class="warn">주의: 변수 2개 이상 복합 조건 불가</text>
+  <text x="66" y="396" class="body">여러 상태를 묶어 검증할 땐 락 사용</text>
+
+  <!-- Card 2: Mutex -->
+  <rect x="342" y="92" width="286" height="340" rx="14" fill="#ffffff" stroke="#60a5fa" stroke-width="1.8"/>
+  <rect x="360" y="110" width="136" height="24" rx="12" fill="#2563eb"/>
+  <text x="428" y="126" text-anchor="middle" class="badge-text">2 · 상호 배제 (Mutex)</text>
+  <text x="360" y="158" class="card-title">복합 상태 보호 · 조건 대기</text>
+  <text x="360" y="178" class="body">한 번에 한 스레드(코루틴)만 진입</text>
+
+  <rect x="360" y="196" width="250" height="58" rx="9" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2"/>
+  <text x="372" y="216" class="mono">synchronized</text>
+  <text x="372" y="235" class="body">가장 단순 · 자동 해제 (타임아웃 불가)</text>
+
+  <rect x="360" y="264" width="250" height="74" rx="9" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.4"/>
+  <text x="372" y="284" class="mono">ReentrantLock + Condition</text>
+  <text x="372" y="303" class="body">tryLock · 타임아웃 · 조건별 대기/알림</text>
+  <text x="372" y="321" class="mono-sm">예: AsyncTaskDrainer.awaitNanos</text>
+
+  <rect x="360" y="348" width="250" height="68" rx="9" fill="#fff1f2" stroke="#fecdd3" stroke-width="1.2"/>
+  <text x="372" y="368" class="mono">Kotlin Coroutines Mutex</text>
+  <text x="372" y="387" class="body">스레드 비차단 suspend 대기</text>
+  <text x="372" y="404" class="warn">주의: 재진입 불가 (중첩 호출 시 데드락)</text>
+
+  <!-- Card 3: Read/Write Split -->
+  <rect x="648" y="92" width="286" height="340" rx="14" fill="#ffffff" stroke="#34d399" stroke-width="1.8"/>
+  <rect x="666" y="110" width="136" height="24" rx="12" fill="#059669"/>
+  <text x="734" y="126" text-anchor="middle" class="badge-text">3 · 읽기/쓰기 분리</text>
+  <text x="666" y="158" class="card-title">조회 압도적 · 갱신 간헐적</text>
+  <text x="666" y="178" class="body">읽기끼리 병렬 허용, 쓰기만 배타</text>
+
+  <rect x="666" y="196" width="250" height="76" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.2"/>
+  <text x="678" y="216" class="mono">ReentrantReadWriteLock</text>
+  <text x="678" y="235" class="body">인메모리 캐시 · 설정 스냅샷 보호</text>
+  <text x="678" y="253" class="warn">Read → Write 업그레이드 불가</text>
+
+  <rect x="666" y="284" width="250" height="82" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.2"/>
+  <text x="678" y="304" class="mono">StampedLock</text>
+  <text x="678" y="323" class="body">낙관적 읽기(tryOptimisticRead)</text>
+  <text x="678" y="340" class="body">읽기 핫패스 초고속 · validate 후 폴백</text>
+  <text x="678" y="357" class="warn">재진입 불가 · Condition 미지원</text>
+
+  <rect x="666" y="378" width="250" height="38" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="678" y="401" class="body">단순 맵이면 ConcurrentHashMap 우선</text>
+
+  <!-- Card 4: Coordination -->
+  <rect x="954" y="92" width="290" height="340" rx="14" fill="#ffffff" stroke="#fbbf24" stroke-width="1.8"/>
+  <rect x="972" y="110" width="136" height="24" rx="12" fill="#d97706"/>
+  <text x="1040" y="126" text-anchor="middle" class="badge-text">4 · 스레드 조율</text>
+  <text x="972" y="158" class="card-title">개수 제한 · 완료/집합 대기</text>
+  <text x="972" y="178" class="body">공유 상태 보호보다 흐름·동시성 제어</text>
+
+  <rect x="972" y="196" width="254" height="62" rx="9" fill="#fffbeb" stroke="#fde68a" stroke-width="1.2"/>
+  <text x="984" y="216" class="mono">Semaphore</text>
+  <text x="984" y="235" class="body">동시 접근 수 제한 (permits)</text>
+  <text x="984" y="250" class="mono-sm">예: TCP maxConnections 슬롯 제한</text>
+
+  <rect x="972" y="268" width="254" height="58" rx="9" fill="#fffbeb" stroke="#fde68a" stroke-width="1.2"/>
+  <text x="984" y="288" class="mono">CountDownLatch</text>
+  <text x="984" y="307" class="body">1회용 카운트다운 · N개 완료 대기</text>
+
+  <rect x="972" y="336" width="254" height="80" rx="9" fill="#fffbeb" stroke="#fde68a" stroke-width="1.2"/>
+  <text x="984" y="356" class="mono">CyclicBarrier / Phaser</text>
+  <text x="984" y="375" class="body">Barrier: N개 스레드 동시 출발(재사용)</text>
+  <text x="984" y="393" class="body">Phaser: 동적 등록/해제 + 단계 동기화</text>
+  <text x="984" y="408" class="mono-sm">(복잡해 단순 대기는 Lock+Condition 선호)</text>
+
+  <!-- Boundary Bar: Single JVM vs Multi-Instance -->
+  <rect x="36" y="458" width="1208" height="140" rx="14" fill="#ffffff" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="56" y="476" width="224" height="24" rx="12" fill="#e11d48"/>
+  <text x="168" y="492" text-anchor="middle" class="badge-text">경계 주의 · 멀티 인스턴스 한계</text>
+  <text x="294" y="493" class="card-title">JVM 락은 프로세스 메모리 안에서만 유효 — 서버가 2대 이상이면 DB·분산 락으로 넘어가야 함</text>
+
+  <rect x="56" y="514" width="376" height="66" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3"/>
+  <text x="72" y="535" class="sub-title">단일 JVM 내부 자원 보호</text>
+  <text x="72" y="555" class="body">로컬 커넥션 슬롯 · Graceful Shutdown Drainer</text>
+  <text x="72" y="571" class="mono-sm">→ ReentrantLock · Semaphore · Atomic*</text>
+
+  <line x1="432" y1="547" x2="462" y2="547" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <rect x="466" y="514" width="376" height="66" rx="10" fill="#f0fdf4" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="482" y="535" class="sub-title">공유 DB 데이터 정합성 · 멱등성</text>
+  <text x="482" y="555" class="body">재고 차감 · 결제 완료 · 상태 전이 충돌 방지</text>
+  <text x="482" y="571" class="mono-sm">→ SELECT FOR UPDATE · @Version · UNIQUE</text>
+
+  <line x1="842" y1="547" x2="872" y2="547" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <rect x="876" y="514" width="348" height="66" rx="10" fill="#faf5ff" stroke="#c084fc" stroke-width="1.3"/>
+  <text x="892" y="535" class="sub-title">다중 인스턴스 외부 자원·작업 직렬화</text>
+  <text x="892" y="555" class="body">분산 스케줄러 · 외부 API/결제 중복 호출 차단</text>
+  <text x="892" y="571" class="mono-sm">→ Redis 분산 락 (Redisson · SET NX PX)</text>
+
+  <!-- Footer -->
+  <text x="36" y="624" class="note">원칙: 복수 락을 잡을 때 순환 대기(Deadlock)를 막기 위한 "전역 락 순서 통일" 규칙은 JVM 락과 DB 락(PostgreSQL 40P01) 모두에 동일하게 적용</text>
+</svg>

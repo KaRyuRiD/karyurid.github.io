@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="780" viewBox="0 0 1280 780" role="img" aria-label="Spring Boot 단일 빈 미시적 생명주기 1단계부터 8단계 흐름도">
+  <defs>
+    <marker id="bm-arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="bm-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="bm-arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="bm-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="bm-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .tl-label { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .zone-title { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e3a8a; }
+      .card-title { font: 700 13.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .sub-title { font: 700 12px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-sm { font: 400 10.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono-sm { font: 600 10px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .warn-text { font: 700 9.6px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #9f1239; }
+      .ok-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #065f46; }
+      .edge-label { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="778" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">Spring Boot 단일 빈(Bean) 미시적 생명주기 (①~⑧단계)</text>
+  <text x="36" y="65" class="subtitle">거시적 생명주기 5-3단계(finishBeanFactoryInitialization) 내부 확대 · 인스턴스화 → DI → 초기화 → AOP 프록시 → 소멸</text>
+
+  <!-- Top Timeline Bar -->
+  <rect x="64" y="114" width="1152" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="64" y="114" width="380" height="10" rx="5" fill="#f59e0b"/>
+  <rect x="434" y="114" width="406" height="10" rx="0" fill="#2563eb"/>
+  <rect x="840" y="114" width="188" height="10" rx="0" fill="#059669"/>
+  <rect x="1028" y="114" width="188" height="10" rx="5" fill="#e11d48"/>
+
+  <rect x="160" y="84" width="188" height="22" rx="11" fill="#d97706"/>
+  <text x="254" y="99" text-anchor="middle" class="tl-label">탄생 · 주입 (①~③)</text>
+  <circle cx="254" cy="119" r="8" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="536" y="84" width="212" height="22" rx="11" fill="#4f46e5"/>
+  <text x="642" y="99" text-anchor="middle" class="tl-label">초기화 · AOP 프록시 (④~⑦)</text>
+  <circle cx="642" cy="119" r="8" fill="#4f46e5" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="934" y="84" width="188" height="22" rx="11" fill="#e11d48"/>
+  <text x="1028" y="99" text-anchor="middle" class="tl-label">런타임 · 소멸 (⑧)</text>
+  <circle cx="1028" cy="119" r="8" fill="#e11d48" stroke="#ffffff" stroke-width="2.5"/>
+
+  <!-- Row 1: ① ~ ③ -->
+  <!-- ① Instantiation -->
+  <rect x="36" y="154" width="383" height="158" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="227" y="184" text-anchor="middle" class="card-title" fill="#92400e">① 인스턴스화 (Instantiation)</text>
+  <rect x="56" y="200" width="343" height="92" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="227" y="228" text-anchor="middle" class="mono-sm">Constructor Injection</text>
+  <text x="227" y="252" text-anchor="middle" class="body">생성자 호출과 동시에 필수 의존성 주입</text>
+  <text x="227" y="274" text-anchor="middle" class="body-sm" fill="#64748b">이 시점엔 아직 원본 객체만 힙에 생성됨</text>
+
+  <!-- ② Populate Properties -->
+  <rect x="448" y="154" width="383" height="158" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="639" y="184" text-anchor="middle" class="card-title" fill="#92400e">② 프로퍼티 주입 (Populate Properties)</text>
+  <rect x="468" y="200" width="343" height="92" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="639" y="228" text-anchor="middle" class="mono-sm">@Autowired · @Value("${...}")</text>
+  <text x="639" y="252" text-anchor="middle" class="body">필드 · 세터 의존성 주입 및 설정값 바인딩</text>
+  <text x="639" y="274" text-anchor="middle" class="body-sm" fill="#64748b">application.yml / Environment 값 반영</text>
+
+  <!-- ③ Aware Callbacks -->
+  <rect x="860" y="154" width="384" height="158" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="1052" y="184" text-anchor="middle" class="card-title" fill="#92400e">③ Aware 인터페이스 콜백</text>
+  <rect x="880" y="200" width="344" height="92" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="1052" y="226" text-anchor="middle" class="mono-sm">1. BeanNameAware</text>
+  <text x="1052" y="248" text-anchor="middle" class="mono-sm">2. BeanFactoryAware</text>
+  <text x="1052" y="270" text-anchor="middle" class="mono-sm">3. ApplicationContextAware</text>
+
+  <!-- Row 1 Arrows -->
+  <line x1="419" y1="233" x2="446" y2="233" stroke="#d97706" stroke-width="2" marker-end="url(#bm-arrow-amber)"/>
+  <line x1="831" y1="233" x2="858" y2="233" stroke="#d97706" stroke-width="2" marker-end="url(#bm-arrow-amber)"/>
+
+  <!-- Connector Row 1 -> Row 2 -->
+  <path d="M 1052 312 L 1052 338 L 195 338 L 195 364" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#bm-arrow-blue)"/>
+  <rect x="526" y="327" width="228" height="21" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="640" y="341" text-anchor="middle" class="edge-label" fill="#1e40af">초기화 및 BeanPostProcessor 구간 진입</text>
+
+  <!-- Row 2: ④ ~ ⑦ Highlighted Box -->
+  <rect x="36" y="366" width="1208" height="206" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="58" y="395" class="zone-title">초기화 콜백 &amp; AOP 프록시 생성 구간 (④~⑦단계 — BeanPostProcessor 핵심 동작)</text>
+
+  <!-- ④ BeanPostProcessor.before -->
+  <rect x="56" y="414" width="278" height="140" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="195" y="438" text-anchor="middle" class="sub-title" fill="#1e40af">④ BeanPostProcessor.before</text>
+  <text x="195" y="458" text-anchor="middle" class="mono-sm" font-size="9.2">postProcessBeforeInitialization</text>
+  <text x="195" y="482" text-anchor="middle" class="body-sm">CommonAnnotationBeanPostProcessor</text>
+  <text x="195" y="497" text-anchor="middle" class="body-sm">가 여기서 @PostConstruct 호출 트리거</text>
+  <rect x="78" y="514" width="234" height="26" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="195" y="531" text-anchor="middle" class="mono-sm" fill="#475569">isAopProxy = false (원본 객체)</text>
+
+  <!-- ⑤ Initialization Callbacks -->
+  <rect x="352" y="414" width="278" height="140" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="491" y="438" text-anchor="middle" class="sub-title" fill="#1e40af">⑤ 초기화 콜백 (3단계 순서)</text>
+  <text x="491" y="460" text-anchor="middle" class="mono-sm">⑤-1. @PostConstruct</text>
+  <text x="491" y="478" text-anchor="middle" class="mono-sm">⑤-2. InitializingBean.afterPropertiesSet</text>
+  <text x="491" y="496" text-anchor="middle" class="mono-sm">⑤-3. @Bean(initMethod = "...")</text>
+  <rect x="366" y="512" width="250" height="30" rx="6" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.1"/>
+  <text x="491" y="531" text-anchor="middle" class="warn-text">프록시 생성 전! @Transactional 미동작</text>
+
+  <!-- ⑥ BeanPostProcessor.after (Highlighted Indigo) -->
+  <rect x="648" y="414" width="278" height="140" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="2.2"/>
+  <rect x="716" y="401" width="142" height="20" rx="10" fill="#4f46e5"/>
+  <text x="787" y="415" text-anchor="middle" class="badge-text">★ AOP 프록시 생성 시점</text>
+  <text x="787" y="440" text-anchor="middle" class="sub-title" fill="#312e81">⑥ BeanPostProcessor.after</text>
+  <text x="787" y="459" text-anchor="middle" class="mono-sm" font-size="9.2" fill="#312e81">postProcessAfterInitialization</text>
+  <text x="787" y="481" text-anchor="middle" class="body-sm">AnnotationAwareAspectJAutoProxyCreator</text>
+  <text x="787" y="496" text-anchor="middle" class="body-sm">원본 → CGLIB / JDK 프록시 객체 교체</text>
+  <rect x="670" y="514" width="234" height="26" rx="6" fill="#e0e7ff" stroke="#6366f1" stroke-width="1.1"/>
+  <text x="787" y="531" text-anchor="middle" class="mono-sm" fill="#3730a3">isAopProxy = true (프록시 교체)</text>
+
+  <!-- ⑦ SmartInitializingSingleton -->
+  <rect x="944" y="414" width="278" height="140" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="1083" y="438" text-anchor="middle" class="sub-title" fill="#1e40af">⑦ SmartInitializingSingleton</text>
+  <text x="1083" y="462" text-anchor="middle" class="mono-sm" font-size="9.4">afterSingletonsInstantiated()</text>
+  <text x="1083" y="487" text-anchor="middle" class="body-sm">모든 싱글턴 빈과 프록시 생성이</text>
+  <text x="1083" y="502" text-anchor="middle" class="body-sm">완료된 직후 딱 1회 실행</text>
+  <rect x="966" y="514" width="234" height="26" rx="6" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="1083" y="531" text-anchor="middle" class="ok-text">프록시 적용 완료 · 투입 준비 끝</text>
+
+  <!-- Row 2 Arrows -->
+  <line x1="334" y1="484" x2="350" y2="484" stroke="#2563eb" stroke-width="1.8" marker-end="url(#bm-arrow-blue)"/>
+  <line x1="630" y1="484" x2="646" y2="484" stroke="#4f46e5" stroke-width="2" marker-end="url(#bm-arrow-indigo)"/>
+  <line x1="926" y1="484" x2="942" y2="484" stroke="#2563eb" stroke-width="1.8" marker-end="url(#bm-arrow-blue)"/>
+
+  <!-- Connector Row 2 -> Row 3 -->
+  <path d="M 1083 572 L 1083 593 L 246 593 L 246 612" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#bm-arrow-emerald)"/>
+
+  <!-- Row 3: Runtime & ⑧ Destroy -->
+  <!-- Runtime -->
+  <rect x="36" y="614" width="420" height="122" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="246" y="644" text-anchor="middle" class="card-title" fill="#065f46">Runtime 투입 (요청 처리)</text>
+  <rect x="56" y="658" width="380" height="60" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="246" y="683" text-anchor="middle" class="body">@Transactional · @Async · @Cacheable · @Aspect</text>
+  <text x="246" y="704" text-anchor="middle" class="ok-text">프록시를 경유하는 모든 외부 호출 정상 동작</text>
+
+  <!-- Arrow Runtime -> Destroy -->
+  <line x1="456" y1="675" x2="514" y2="675" stroke="#e11d48" stroke-width="2" marker-end="url(#bm-arrow-rose)"/>
+  <text x="485" y="664" text-anchor="middle" class="edge-label" fill="#be123c">SIGTERM</text>
+
+  <!-- ⑧ Destroy -->
+  <rect x="516" y="614" width="728" height="122" rx="12" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="880" y="640" text-anchor="middle" class="card-title" fill="#9f1239">⑧ 소멸 콜백 (7단계 doClose() · ContextClosedEvent → SmartLifecycle.stop() 이후)</text>
+
+  <rect x="536" y="654" width="212" height="44" rx="8" fill="#ffffff" stroke="#fda4af" stroke-width="1.2"/>
+  <text x="642" y="674" text-anchor="middle" class="mono-sm" fill="#9f1239">⑧-1. @PreDestroy</text>
+  <text x="642" y="690" text-anchor="middle" class="body-sm" fill="#64748b">가장 먼저 실행</text>
+
+  <line x1="748" y1="676" x2="772" y2="676" stroke="#e11d48" stroke-width="1.8" marker-end="url(#bm-arrow-rose)"/>
+
+  <rect x="774" y="654" width="212" height="44" rx="8" fill="#ffffff" stroke="#fda4af" stroke-width="1.2"/>
+  <text x="880" y="674" text-anchor="middle" class="mono-sm" fill="#9f1239">⑧-2. DisposableBean</text>
+  <text x="880" y="690" text-anchor="middle" class="body-sm" fill="#64748b">destroy() 호출</text>
+
+  <line x1="986" y1="676" x2="1010" y2="676" stroke="#e11d48" stroke-width="1.8" marker-end="url(#bm-arrow-rose)"/>
+
+  <rect x="1012" y="654" width="212" height="44" rx="8" fill="#ffffff" stroke="#fda4af" stroke-width="1.2"/>
+  <text x="1118" y="674" text-anchor="middle" class="mono-sm" fill="#9f1239">⑧-3. destroyMethod</text>
+  <text x="1118" y="690" text-anchor="middle" class="body-sm" fill="#64748b">@Bean(destroyMethod)</text>
+
+  <text x="880" y="720" text-anchor="middle" class="body-sm" fill="#881337">※ 의존성 역순 소멸: 도메인 빈 → EntityManagerFactory → HikariDataSource → JVM ShutdownHook</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="762" class="note">※ Spring Boot 4.1 / Spring Framework 7.0 기준 · 거시적 생명주기 5-3단계(finishBeanFactoryInitialization) 내부 확대</text>
+</svg>

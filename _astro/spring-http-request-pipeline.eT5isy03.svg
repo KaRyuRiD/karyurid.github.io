@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" role="img" aria-label="Spring Boot HTTP 요청 처리 파이프라인 1구간부터 5구간 흐름도">
+  <defs>
+    <marker id="hp-arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="hp-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="hp-arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="hp-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="hp-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .tl-label { font: 700 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .zone-title { font: 700 13.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .card-title { font: 700 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .sub-title { font: 700 11.8px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 10.8px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-sm { font: 400 9.9px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono-sm { font: 600 9.8px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .warn-text { font: 700 9.7px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #9f1239; }
+      .ok-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #065f46; }
+      .edge-label { font: 700 10.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="858" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">Spring Boot HTTP 요청 처리 파이프라인 (1~5구간)</text>
+  <text x="36" y="65" class="subtitle">Tomcat Servlet Filter → Spring Security → DispatcherServlet → AOP · @Transactional · 이벤트 → 응답 · 예외 처리 · Filter finally</text>
+
+  <!-- Top Timeline Bar -->
+  <rect x="64" y="114" width="1152" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="64" y="114" width="230" height="10" rx="5" fill="#f59e0b"/>
+  <rect x="284" y="114" width="240" height="10" rx="0" fill="#2563eb"/>
+  <rect x="524" y="114" width="230" height="10" rx="0" fill="#4f46e5"/>
+  <rect x="754" y="114" width="230" height="10" rx="0" fill="#059669"/>
+  <rect x="984" y="114" width="232" height="10" rx="5" fill="#475569"/>
+
+  <rect x="96" y="84" width="166" height="22" rx="11" fill="#d97706"/>
+  <text x="179" y="99" text-anchor="middle" class="tl-label">1. Servlet Filter</text>
+  <circle cx="179" cy="119" r="8" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="326" y="84" width="166" height="22" rx="11" fill="#2563eb"/>
+  <text x="409" y="99" text-anchor="middle" class="tl-label">2. DispatcherServlet</text>
+  <circle cx="409" cy="119" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="556" y="84" width="166" height="22" rx="11" fill="#4f46e5"/>
+  <text x="639" y="99" text-anchor="middle" class="tl-label">3. AOP · DB · Event</text>
+  <circle cx="639" cy="119" r="8" fill="#4f46e5" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="786" y="84" width="166" height="22" rx="11" fill="#059669"/>
+  <text x="869" y="99" text-anchor="middle" class="tl-label">4. 응답 · 예외 처리</text>
+  <circle cx="869" cy="119" r="8" fill="#059669" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="1017" y="84" width="166" height="22" rx="11" fill="#475569"/>
+  <text x="1100" y="99" text-anchor="middle" class="tl-label">5. Filter finally</text>
+  <circle cx="1100" cy="119" r="8" fill="#475569" stroke="#ffffff" stroke-width="2.5"/>
+
+  <!-- Row 1: Zone 1 (Filter) + Zone 2 (DispatcherServlet) -->
+  <!-- Zone 1 -->
+  <rect x="36" y="152" width="548" height="178" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.8"/>
+  <text x="58" y="179" class="zone-title" fill="#92400e">1구간 · Servlet Container (Tomcat) — Filter Chain 전처리</text>
+
+  <rect x="56" y="194" width="508" height="40" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="310" y="212" text-anchor="middle" class="mono-sm">[Client HTTP 요청] → OncePerRequestFilter (Trace / Logging)</text>
+  <text x="310" y="226" text-anchor="middle" class="body-sm">인코딩 · CORS · 요청 로깅 · MDC / ThreadLocal traceId 설정</text>
+
+  <rect x="56" y="242" width="508" height="40" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="310" y="260" text-anchor="middle" class="mono-sm" fill="#92400e">★ Spring Security (DelegatingFilterProxy → FilterChainProxy)</text>
+  <text x="310" y="274" text-anchor="middle" class="body-sm" fill="#92400e">인증·인가 검증 (DispatcherServlet 앞단에서 정적 리소스까지 일괄 방어)</text>
+
+  <rect x="56" y="290" width="508" height="26" rx="6" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.1"/>
+  <text x="310" y="307" text-anchor="middle" class="warn-text">차단 시 401/403 직접 반환 · @RestControllerAdvice 미실행</text>
+
+  <!-- Arrow Zone 1 -> Zone 2 -->
+  <line x1="584" y1="241" x2="614" y2="241" stroke="#d97706" stroke-width="2.2" marker-end="url(#hp-arrow-amber)"/>
+
+  <!-- Zone 2 -->
+  <rect x="616" y="152" width="628" height="178" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="638" y="179" class="zone-title" fill="#1e3a8a">2구간 · Spring MVC (DispatcherServlet 진입)</text>
+
+  <rect x="636" y="196" width="180" height="116" rx="9" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="726" y="220" text-anchor="middle" class="sub-title" fill="#1e40af">① HandlerMapping</text>
+  <text x="726" y="246" text-anchor="middle" class="body-sm">URL + HTTP Method로</text>
+  <text x="726" y="262" text-anchor="middle" class="body-sm">매핑된 HandlerMethod 조회</text>
+  <text x="726" y="290" text-anchor="middle" class="mono-sm" font-size="9" fill="#64748b">Controller.method</text>
+
+  <line x1="816" y1="254" x2="834" y2="254" stroke="#2563eb" stroke-width="1.8" marker-end="url(#hp-arrow-blue)"/>
+
+  <rect x="836" y="196" width="186" height="116" rx="9" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="929" y="218" text-anchor="middle" class="sub-title" fill="#1e40af">② Interceptor</text>
+  <text x="929" y="233" text-anchor="middle" class="mono-sm" font-size="9.4">preHandle()</text>
+  <text x="929" y="256" text-anchor="middle" class="body-sm">false 반환 시 즉시 중단</text>
+  <text x="929" y="272" text-anchor="middle" class="body-sm">(Controller 호출 생략)</text>
+  <rect x="850" y="283" width="158" height="20" rx="5" fill="#dbeafe"/>
+  <text x="929" y="297" text-anchor="middle" class="body-sm" fill="#1e40af" font-weight="600">OSIV 켜짐 시 여기서 시작</text>
+
+  <line x1="1022" y1="254" x2="1040" y2="254" stroke="#2563eb" stroke-width="1.8" marker-end="url(#hp-arrow-blue)"/>
+
+  <rect x="1042" y="196" width="182" height="116" rx="9" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="1133" y="218" text-anchor="middle" class="sub-title" fill="#1e40af">③ HandlerAdapter</text>
+  <text x="1133" y="241" text-anchor="middle" class="mono-sm" font-size="9.1">ArgumentResolver</text>
+  <text x="1133" y="258" text-anchor="middle" class="mono-sm" font-size="9.1">HttpMessageConverter</text>
+  <text x="1133" y="275" text-anchor="middle" class="mono-sm" font-size="9.1">RequestBodyAdvice</text>
+  <text x="1133" y="296" text-anchor="middle" class="body-sm" fill="#64748b">JSON → DTO · @Valid 검증</text>
+
+  <!-- Connector Row 1 -> Row 2 -->
+  <path d="M 1133 330 L 1133 352 L 147 352 L 147 374" fill="none" stroke="#4f46e5" stroke-width="2.2" marker-end="url(#hp-arrow-indigo)"/>
+  <rect x="556" y="341" width="168" height="21" rx="10" fill="#e0e7ff" stroke="#818cf8" stroke-width="1"/>
+  <text x="640" y="355" text-anchor="middle" class="edge-label" fill="#3730a3">Controller 메서드 호출</text>
+
+  <!-- Row 2: Zone 3 (Application / AOP / Transaction / Event) -->
+  <rect x="36" y="376" width="1208" height="206" rx="14" fill="#eef2ff" stroke="#4f46e5" stroke-width="2"/>
+  <text x="58" y="403" class="zone-title" fill="#312e81">3구간 · 애플리케이션 · AOP · 트랜잭션 · 도메인 이벤트 영역</text>
+
+  <!-- Controller -->
+  <rect x="56" y="422" width="182" height="140" rx="10" fill="#ffffff" stroke="#818cf8" stroke-width="1.4"/>
+  <text x="147" y="454" text-anchor="middle" class="sub-title" fill="#312e81">@RestController</text>
+  <text x="147" y="482" text-anchor="middle" class="body-sm">파라미터 바인딩 완료</text>
+  <text x="147" y="499" text-anchor="middle" class="body-sm">@Service 호출 진입</text>
+  <text x="147" y="532" text-anchor="middle" class="mono-sm" font-size="9" fill="#64748b">handleRequest()</text>
+
+  <line x1="238" y1="492" x2="256" y2="492" stroke="#4f46e5" stroke-width="2" marker-end="url(#hp-arrow-indigo)"/>
+
+  <!-- AOP Proxy -->
+  <rect x="258" y="422" width="258" height="140" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="2.1"/>
+  <rect x="316" y="409" width="142" height="20" rx="10" fill="#4f46e5"/>
+  <text x="387" y="423" text-anchor="middle" class="badge-text">★ AOP Proxy (⑥단계)</text>
+  <text x="387" y="448" text-anchor="middle" class="sub-title" fill="#312e81">@Aspect @Around 전·후처리</text>
+  <text x="387" y="472" text-anchor="middle" class="mono-sm" fill="#312e81">@Transactional 시작 / 종료</text>
+  <text x="387" y="494" text-anchor="middle" class="body-sm">HikariCP 커넥션 획득 → ThreadLocal 바인딩</text>
+  <text x="387" y="512" text-anchor="middle" class="body-sm">JPA EntityManager 시작 (open-in-view: false)</text>
+  <text x="387" y="538" text-anchor="middle" class="body-sm" fill="#3730a3" font-weight="600">종료 시 Commit / Rollback + 커넥션 반납</text>
+
+  <line x1="516" y1="492" x2="534" y2="492" stroke="#4f46e5" stroke-width="2" marker-end="url(#hp-arrow-indigo)"/>
+
+  <!-- Service -> Repository -->
+  <rect x="536" y="422" width="248" height="140" rx="10" fill="#ffffff" stroke="#818cf8" stroke-width="1.4"/>
+  <text x="660" y="448" text-anchor="middle" class="sub-title" fill="#312e81">@Service → @Repository</text>
+  <text x="660" y="474" text-anchor="middle" class="body-sm">비즈니스 로직 실행 · JPA / SQL</text>
+  <rect x="556" y="490" width="208" height="28" rx="6" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="660" y="508" text-anchor="middle" class="mono-sm" fill="#3730a3">publishEvent(DomainEvent)</text>
+  <text x="660" y="540" text-anchor="middle" class="body-sm" fill="#64748b">정상 반환 또는 예외 전파</text>
+
+  <line x1="784" y1="492" x2="802" y2="492" stroke="#4f46e5" stroke-width="2" marker-end="url(#hp-arrow-indigo)"/>
+
+  <!-- Domain Event & Commit Sequence -->
+  <rect x="804" y="422" width="420" height="140" rx="10" fill="#ffffff" stroke="#818cf8" stroke-width="1.4"/>
+  <text x="1014" y="444" text-anchor="middle" class="sub-title" fill="#312e81">도메인 이벤트 &amp; 트랜잭션 종료 시퀀스</text>
+  <rect x="820" y="454" width="388" height="24" rx="5" fill="#f1f5f9"/>
+  <text x="1014" y="470" text-anchor="middle" class="mono-sm" font-size="9.3">@EventListener → publishEvent 즉시 동기 실행 (같은 TX)</text>
+  <rect x="820" y="483" width="388" height="24" rx="5" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="1014" y="499" text-anchor="middle" class="ok-text">정상: BEFORE_COMMIT → flush &amp; COMMIT → AFTER_COMMIT</text>
+  <rect x="820" y="512" width="190" height="24" rx="5" fill="#ffe4e6" stroke="#fb7185" stroke-width="1"/>
+  <text x="915" y="528" text-anchor="middle" class="warn-text">예외: ROLLBACK → AFTER_ROLLBACK</text>
+  <rect x="1018" y="512" width="190" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="1113" y="528" text-anchor="middle" class="body-sm" fill="#1e40af" font-weight="700">공통: AFTER_COMPLETION</text>
+  <text x="1014" y="553" text-anchor="middle" class="body-sm" fill="#64748b">※ 순서 확정 시 @Order 명시 · AFTER_COMMIT DB 재쓰기는 REQUIRES_NEW</text>
+
+  <!-- Connector Row 2 -> Row 3 -->
+  <path d="M 640 582 L 640 601 L 420 601 L 420 620" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#hp-arrow-emerald)"/>
+
+  <!-- Row 3: Zone 4 (Response & Exception) + Zone 5 (Filter finally) -->
+  <!-- Zone 4 -->
+  <rect x="36" y="622" width="768" height="178" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="58" y="649" class="zone-title" fill="#065f46">4구간 · 응답 변환 · 예외 처리 · afterCompletion (DispatcherServlet 내부)</text>
+
+  <!-- Normal Path -->
+  <rect x="56" y="664" width="356" height="72" rx="9" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="234" y="685" text-anchor="middle" class="ok-text">정상 경로</text>
+  <text x="234" y="704" text-anchor="middle" class="mono-sm" font-size="9.3">ResponseBodyAdvice → HttpMessageConverter</text>
+  <text x="234" y="722" text-anchor="middle" class="mono-sm" font-size="9.3">(DTO → JSON) → Interceptor.postHandle()</text>
+
+  <!-- Exception Path -->
+  <rect x="428" y="664" width="356" height="72" rx="9" fill="#fff1f2" stroke="#fb7185" stroke-width="1.4"/>
+  <text x="606" y="685" text-anchor="middle" class="warn-text">예외 경로</text>
+  <text x="606" y="704" text-anchor="middle" class="mono-sm" font-size="9.3">HandlerExceptionResolver → @RestControllerAdvice</text>
+  <text x="606" y="722" text-anchor="middle" class="warn-text">@ExceptionHandler 실행 (※ postHandle() 생략!)</text>
+
+  <!-- Common Join -->
+  <rect x="56" y="746" width="728" height="40" rx="8" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2"/>
+  <text x="420" y="764" text-anchor="middle" class="mono-sm" fill="#1e3a8a">공통 합류: HandlerInterceptor.afterCompletion()</text>
+  <text x="420" y="779" text-anchor="middle" class="body-sm" fill="#1e40af">preHandle()이 true를 반환한 인터셉터들만 역순 실행 (예외 던진 본인 인터셉터는 제외)</text>
+
+  <!-- Arrow Zone 4 -> Zone 5 -->
+  <line x1="804" y1="711" x2="832" y2="711" stroke="#475569" stroke-width="2.2" marker-end="url(#hp-arrow-slate)"/>
+
+  <!-- Zone 5 -->
+  <rect x="834" y="622" width="410" height="178" rx="14" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+  <text x="1039" y="649" text-anchor="middle" class="zone-title" fill="#1e293b">5구간 · Filter Chain 후처리 (finally)</text>
+
+  <rect x="854" y="664" width="370" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="1039" y="686" text-anchor="middle" class="body">응답 시간 기록 · 응답 헤더 마무리 (doFilter 이후)</text>
+
+  <rect x="854" y="708" width="370" height="40" rx="8" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.2"/>
+  <text x="1039" y="725" text-anchor="middle" class="mono-sm" fill="#9f1239">MDC.remove() / ThreadLocal.remove()</text>
+  <text x="1039" y="741" text-anchor="middle" class="warn-text">누락 시 스레드 풀 재사용으로 다음 요청 오염!</text>
+
+  <rect x="854" y="756" width="370" height="30" rx="8" fill="#059669"/>
+  <text x="1039" y="775" text-anchor="middle" class="badge-text" font-size="11">→ [Client HTTP 응답 반환]</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="838" class="note">※ Spring Boot 4.1 / Spring Framework 7.0 기준 · Tomcat 워커 스레드 요청 단위 파이프라인 및 트랜잭션 · 예외 경계</text>
+</svg>

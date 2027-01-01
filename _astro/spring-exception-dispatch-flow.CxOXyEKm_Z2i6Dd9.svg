@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="440" viewBox="0 0 1040 440" role="img" aria-label="Spring Framework 내부 예외 처리 및 @ExceptionHandler 호출 스택 흐름도">
+  <defs>
+    <marker id="ed-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="ed-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 20px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 12.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .step-badge { font: 700 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .mono { font: 600 12.5px 'JetBrains Mono', 'Consolas', monospace; fill: #0f172a; }
+      .mono-rose { font: 700 12.5px 'JetBrains Mono', 'Consolas', monospace; fill: #9f1239; }
+      .desc { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .note { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1038" height="438" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">Spring Framework 내부 예외 처리 호출 흐름</text>
+  <text x="36" y="65" class="subtitle">2~3구간에서 발생한 예외가 DispatcherServlet을 거쳐 @RestControllerAdvice의 @ExceptionHandler에 도달하는 스택</text>
+
+  <!-- Step 1 -->
+  <rect x="44" y="92" width="600" height="46" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="58" y="103" width="32" height="24" rx="12" fill="#475569"/>
+  <text x="74" y="119" text-anchor="middle" class="step-badge">1</text>
+  <text x="104" y="120" class="mono">DispatcherServlet.doDispatch()</text>
+  <text x="668" y="120" class="desc">요청 처리 중 발생한 예외를 catch 블록에서 포착</text>
+
+  <!-- Connector 1 -> 2 -->
+  <path d="M 96 138 L 96 168 L 116 168" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#ed-arrow-slate)"/>
+
+  <!-- Step 2 -->
+  <rect x="118" y="152" width="526" height="46" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="132" y="163" width="32" height="24" rx="12" fill="#475569"/>
+  <text x="148" y="179" text-anchor="middle" class="step-badge">2</text>
+  <text x="178" y="180" class="mono">processDispatchResult()</text>
+  <text x="668" y="180" class="desc">예외 존재 여부를 확인하고 예외 처리 단계로 위임</text>
+
+  <!-- Connector 2 -> 3 -->
+  <path d="M 170 198 L 170 228 L 190 228" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#ed-arrow-slate)"/>
+
+  <!-- Step 3 -->
+  <rect x="192" y="212" width="452" height="46" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <rect x="206" y="223" width="32" height="24" rx="12" fill="#2563eb"/>
+  <text x="222" y="239" text-anchor="middle" class="step-badge">3</text>
+  <text x="252" y="240" class="mono">processHandlerException()</text>
+  <text x="668" y="240" class="desc">등록된 HandlerExceptionResolver 목록을 순회</text>
+
+  <!-- Connector 3 -> 4 -->
+  <path d="M 244 258 L 244 288 L 264 288" fill="none" stroke="#e11d48" stroke-width="2" marker-end="url(#ed-arrow-rose)"/>
+
+  <!-- Step 4 -->
+  <rect x="266" y="272" width="582" height="46" rx="10" fill="#fff1f2" stroke="#f43f5e" stroke-width="1.6"/>
+  <rect x="280" y="283" width="32" height="24" rx="12" fill="#e11d48"/>
+  <text x="296" y="299" text-anchor="middle" class="step-badge">4</text>
+  <text x="326" y="300" class="mono-rose">ExceptionHandlerExceptionResolver.doResolveHandlerMethodException()</text>
+  <text x="868" y="300" class="desc">매칭 메서드 탐색</text>
+
+  <!-- Connector 4 -> 5 -->
+  <path d="M 318 318 L 318 357 L 336 357" fill="none" stroke="#e11d48" stroke-width="2.2" marker-end="url(#ed-arrow-rose)"/>
+
+  <!-- Step 5 -->
+  <rect x="338" y="332" width="510" height="50" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="2"/>
+  <rect x="352" y="345" width="32" height="24" rx="12" fill="#be123c"/>
+  <text x="368" y="361" text-anchor="middle" class="step-badge">5</text>
+  <text x="398" y="362" class="mono-rose">★ @RestControllerAdvice의 @ExceptionHandler 메서드 실행</text>
+  <text x="868" y="362" class="desc">에러 응답 객체 반환</text>
+
+  <!-- Footer -->
+  <text x="36" y="416" class="note">※ 1단계의 doDispatch() 내부에서만 예외가 포착되므로, 앞단 Servlet Filter 예외는 이 호출 스택에 도달하지 못함.</text>
+</svg>

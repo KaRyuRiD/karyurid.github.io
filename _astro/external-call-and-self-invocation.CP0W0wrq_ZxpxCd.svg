@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="외부 API 호출 트랜잭션 분리와 Transactional 자기 호출 함정 비교 도식">
+  <defs>
+    <marker id="ec-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="ec-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .zone-title { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; }
+      .card-title { font: 700 12.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono { font: 600 10px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .label-w { font: 700 11.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="718" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">외부 API 호출 트랜잭션 분리 &amp; @Transactional 자기 호출 함정</text>
+  <text x="36" y="65" class="subtitle">조건: HikariCP maximum-pool-size = 4, connection-timeout = 1500ms, 동시 2000ms 외부 호출 5건</text>
+
+  <!-- Top Left: INSIDE_TX -->
+  <rect x="36" y="92" width="588" height="314" rx="14" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="56" y="108" width="132" height="24" rx="12" fill="#e11d48"/>
+  <text x="122" y="124" text-anchor="middle" class="badge">안티패턴 (INSIDE_TX)</text>
+  <text x="200" y="125" class="zone-title" fill="#9f1239">외부 호출 내내 커넥션 점유</text>
+
+  <!-- Bars for requests 1..5 -->
+  <text x="58" y="168" class="mono" fill="#881337">요청 1</text>
+  <rect x="116" y="150" width="440" height="26" rx="6" fill="#e11d48"/>
+  <text x="336" y="167" text-anchor="middle" class="label-w" font-size="10.5">TX 시작 · 커넥션 점유 (2000ms 외부 대기) · 커밋</text>
+
+  <text x="58" y="204" class="mono" fill="#881337">요청 2</text>
+  <rect x="116" y="186" width="440" height="26" rx="6" fill="#e11d48"/>
+  <text x="336" y="203" text-anchor="middle" class="label-w" font-size="10.5">TX 시작 · 커넥션 점유 (2000ms 외부 대기) · 커밋</text>
+
+  <text x="58" y="240" class="mono" fill="#881337">요청 3</text>
+  <rect x="116" y="222" width="440" height="26" rx="6" fill="#e11d48"/>
+  <text x="336" y="239" text-anchor="middle" class="label-w" font-size="10.5">TX 시작 · 커넥션 점유 (2000ms 외부 대기) · 커밋</text>
+
+  <text x="58" y="276" class="mono" fill="#881337">요청 4</text>
+  <rect x="116" y="258" width="440" height="26" rx="6" fill="#e11d48"/>
+  <text x="336" y="275" text-anchor="middle" class="label-w" font-size="10.5">TX 시작 · 커넥션 점유 (2000ms 외부 대기) · 커밋</text>
+
+  <text x="58" y="314" class="mono" fill="#9f1239">요청 5</text>
+  <rect x="116" y="296" width="330" height="26" rx="6" fill="#ffe4e6" stroke="#be123c" stroke-width="1.6" stroke-dasharray="5,3"/>
+  <text x="281" y="313" text-anchor="middle" class="mono" fill="#9f1239">커넥션 대기 1500ms → 타임아웃!</text>
+  <rect x="454" y="296" width="102" height="26" rx="6" fill="#9f1239"/>
+  <text x="505" y="313" text-anchor="middle" class="label-w" font-size="10">예외 실패</text>
+
+  <rect x="56" y="340" width="548" height="48" rx="10" fill="#be123c"/>
+  <text x="330" y="369" text-anchor="middle" class="label-w">커넥션 4 / 4 포화 → 5번째 요청 실패 (failedCount ≥ 1)</text>
+
+  <!-- Top Right: OUTSIDE_TX -->
+  <rect x="656" y="92" width="588" height="314" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <rect x="676" y="108" width="138" height="24" rx="12" fill="#059669"/>
+  <text x="745" y="124" text-anchor="middle" class="badge">정상 패턴 (OUTSIDE_TX)</text>
+  <text x="826" y="125" class="zone-title" fill="#065f46">claim / 호출 / 완료 3단 분리</text>
+
+  <!-- 5 split bars -->
+  <text x="678" y="168" class="mono" fill="#065f46">요청 1</text>
+  <rect x="734" y="150" width="90" height="26" rx="6" fill="#059669"/>
+  <text x="779" y="167" text-anchor="middle" class="label-w" font-size="9.5">짧은TX</text>
+  <rect x="830" y="150" width="268" height="26" rx="6" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="964" y="167" text-anchor="middle" class="mono" fill="#1e3a8a">No TX (2000ms 외부 호출)</text>
+  <rect x="1104" y="150" width="90" height="26" rx="6" fill="#047857"/>
+  <text x="1149" y="167" text-anchor="middle" class="label-w" font-size="9.5">짧은TX</text>
+
+  <text x="678" y="204" class="mono" fill="#065f46">요청 2</text>
+  <rect x="734" y="186" width="90" height="26" rx="6" fill="#059669"/>
+  <text x="779" y="203" text-anchor="middle" class="label-w" font-size="9.5">claim</text>
+  <rect x="830" y="186" width="268" height="26" rx="6" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="964" y="203" text-anchor="middle" class="mono" fill="#1e3a8a">커넥션 점유 0개</text>
+  <rect x="1104" y="186" width="90" height="26" rx="6" fill="#047857"/>
+  <text x="1149" y="203" text-anchor="middle" class="label-w" font-size="9.5">COMPLETED</text>
+
+  <text x="678" y="240" class="mono" fill="#065f46">요청 3</text>
+  <rect x="734" y="222" width="90" height="26" rx="6" fill="#059669"/>
+  <text x="779" y="239" text-anchor="middle" class="label-w" font-size="9.5">+lease</text>
+  <rect x="830" y="222" width="268" height="26" rx="6" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="964" y="239" text-anchor="middle" class="mono" fill="#1e3a8a">No TX (2000ms 외부 호출)</text>
+  <rect x="1104" y="222" width="90" height="26" rx="6" fill="#047857"/>
+  <text x="1149" y="239" text-anchor="middle" class="label-w" font-size="9.5">+run 저장</text>
+
+  <text x="678" y="276" class="mono" fill="#065f46">요청 4</text>
+  <rect x="734" y="258" width="90" height="26" rx="6" fill="#059669"/>
+  <text x="779" y="275" text-anchor="middle" class="label-w" font-size="9.5">짧은TX</text>
+  <rect x="830" y="258" width="268" height="26" rx="6" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="964" y="275" text-anchor="middle" class="mono" fill="#1e3a8a">커넥션 점유 0개</text>
+  <rect x="1104" y="258" width="90" height="26" rx="6" fill="#047857"/>
+  <text x="1149" y="275" text-anchor="middle" class="label-w" font-size="9.5">짧은TX</text>
+
+  <text x="678" y="314" class="mono" fill="#065f46">요청 5</text>
+  <rect x="734" y="296" width="90" height="26" rx="6" fill="#059669"/>
+  <text x="779" y="313" text-anchor="middle" class="label-w" font-size="9.5">claim</text>
+  <rect x="830" y="296" width="268" height="26" rx="6" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="964" y="313" text-anchor="middle" class="mono" fill="#1e3a8a">No TX (2000ms 외부 호출)</text>
+  <rect x="1104" y="296" width="90" height="26" rx="6" fill="#047857"/>
+  <text x="1149" y="313" text-anchor="middle" class="label-w" font-size="9.5">COMPLETED</text>
+
+  <rect x="676" y="340" width="548" height="48" rx="10" fill="#047857"/>
+  <text x="950" y="369" text-anchor="middle" class="label-w">5건 전부 성공! (중간 크래시는 lease_expires_at 만료로 복구)</text>
+
+  <!-- Bottom: Self-invocation trap -->
+  <rect x="36" y="428" width="1208" height="242" rx="14" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+  <rect x="56" y="446" width="160" height="24" rx="12" fill="#4f46e5"/>
+  <text x="136" y="462" text-anchor="middle" class="badge">@Transactional 자기 호출</text>
+  <text x="228" y="463" class="zone-title" fill="#312e81">같은 클래스 내부 호출은 스프링 AOP 프록시를 우회한다</text>
+
+  <!-- Bad self-invocation -->
+  <rect x="56" y="490" width="572" height="156" rx="12" fill="#fff1f2" stroke="#e11d48" stroke-width="1.6"/>
+  <text x="76" y="518" class="card-title" fill="#9f1239">안티패턴: this.updateViaAnnotation() 직접 호출</text>
+
+  <rect x="76" y="534" width="150" height="60" rx="8" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="151" y="560" text-anchor="middle" class="card-title">호출 메서드</text>
+  <text x="151" y="580" text-anchor="middle" class="mono">this.update()</text>
+
+  <line x1="226" y1="564" x2="262" y2="564" stroke="#e11d48" stroke-width="2" marker-end="url(#ec-arrow-rose)"/>
+
+  <rect x="264" y="534" width="164" height="60" rx="8" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,2"/>
+  <text x="346" y="560" text-anchor="middle" class="card-title" fill="#9f1239">프록시 우회됨!</text>
+  <text x="346" y="580" text-anchor="middle" class="mono" fill="#9f1239">txActive = false</text>
+
+  <line x1="428" y1="564" x2="464" y2="564" stroke="#e11d48" stroke-width="2" marker-end="url(#ec-arrow-rose)"/>
+
+  <rect x="466" y="534" width="144" height="60" rx="8" fill="#be123c"/>
+  <text x="538" y="560" text-anchor="middle" class="label-w">롤백 실패!</text>
+  <text x="538" y="580" text-anchor="middle" class="mono" fill="#fef08a">FAILED 커밋됨</text>
+
+  <text x="76" y="626" class="body" fill="#9f1239">※ save()가 Spring Data JPA 자체 짧은 트랜잭션으로 즉시 커밋되어 버린다.</text>
+
+  <!-- Good TransactionTemplate / Separate bean -->
+  <rect x="652" y="490" width="572" height="156" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="672" y="518" class="card-title" fill="#065f46">해법: TransactionTemplate 또는 별도 @Service 빈 분리</text>
+
+  <rect x="672" y="534" width="150" height="60" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="747" y="560" text-anchor="middle" class="card-title">호출 메서드</text>
+  <text x="747" y="580" text-anchor="middle" class="mono">txTemplate / 빈</text>
+
+  <line x1="822" y1="564" x2="858" y2="564" stroke="#059669" stroke-width="2" marker-end="url(#ec-arrow-emerald)"/>
+
+  <rect x="860" y="534" width="164" height="60" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+  <text x="942" y="560" text-anchor="middle" class="card-title" fill="#065f46">TX 경계 적용</text>
+  <text x="942" y="580" text-anchor="middle" class="mono" fill="#065f46">txActive = true</text>
+
+  <line x1="1024" y1="564" x2="1060" y2="564" stroke="#059669" stroke-width="2" marker-end="url(#ec-arrow-emerald)"/>
+
+  <rect x="1062" y="534" width="144" height="60" rx="8" fill="#047857"/>
+  <text x="1134" y="560" text-anchor="middle" class="label-w">정상 롤백!</text>
+  <text x="1134" y="580" text-anchor="middle" class="mono" fill="#ecfdf5">PENDING 유지</text>
+
+  <text x="672" y="626" class="body" fill="#065f46">※ 외부 호출을 분리할 때는 TransactionTemplate이 명시적이고 안전하다.</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="694" class="note">※ 오래 걸리는 외부 API 호출은 절대 @Transactional 안에 두지 말고 claim / 외부 호출 / 완료 3단으로 분리한다.</text>
+</svg>

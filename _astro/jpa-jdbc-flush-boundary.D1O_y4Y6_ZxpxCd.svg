@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="JPA와 JDBC 혼합 시 수동 flush와 saveAndFlush 비교 흐름도">
+  <defs>
+    <marker id="jf-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="jf-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .zone-title { font: 700 14.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; }
+      .card-title { font: 700 12.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono { font: 600 10.2px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .label-w { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="718" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">JPA · JDBC 혼합 트랜잭션 — 수동 flush()와 saveAndFlush() 경계</text>
+  <text x="36" y="65" class="subtitle">JdbcTemplate은 Hibernate 자동 flush를 타지 않으므로 재조회·FK 참조 직전 DB 반영이 필수다</text>
+
+  <!-- Panel 1: Anti-pattern -->
+  <rect x="36" y="92" width="1208" height="278" rx="14" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="56" y="108" width="108" height="24" rx="12" fill="#e11d48"/>
+  <text x="110" y="124" text-anchor="middle" class="badge">안티패턴</text>
+  <text x="178" y="125" class="zone-title" fill="#9f1239">자동 flush 없이 JDBC 조회 · 자식 INSERT 실행 → 반복 조회 &amp; FK 위반</text>
+
+  <!-- Left sub-case: SKIP LOCKED loop -->
+  <rect x="56" y="150" width="760" height="196" rx="12" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="76" y="176" class="card-title" fill="#9f1239">함정 1. SKIP LOCKED 큐 재조회 (em.flush() 누락)</text>
+
+  <rect x="76" y="198" width="150" height="86" rx="10" fill="#fff1f2" stroke="#fb7185" stroke-width="1.4"/>
+  <text x="151" y="224" text-anchor="middle" class="card-title">① JDBC 조회</text>
+  <text x="151" y="246" text-anchor="middle" class="mono">SKIP LOCKED</text>
+  <text x="151" y="266" text-anchor="middle" class="body">보류 작업 A 반환</text>
+
+  <line x1="226" y1="241" x2="256" y2="241" stroke="#e11d48" stroke-width="2" marker-end="url(#jf-arrow-rose)"/>
+
+  <rect x="258" y="198" width="174" height="86" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="345" y="224" text-anchor="middle" class="card-title" fill="#9f1239">② JPA 상태 변경</text>
+  <text x="345" y="246" text-anchor="middle" class="mono" fill="#9f1239">PAUSED</text>
+  <text x="345" y="266" text-anchor="middle" class="body" fill="#881337">1차 캐시에만 존재</text>
+
+  <line x1="432" y1="241" x2="462" y2="241" stroke="#e11d48" stroke-width="2" marker-end="url(#jf-arrow-rose)"/>
+
+  <rect x="464" y="198" width="166" height="86" rx="10" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="547" y="224" text-anchor="middle" class="card-title" fill="#9f1239">③ JDBC 재조회</text>
+  <text x="547" y="246" text-anchor="middle" class="mono" fill="#9f1239">또 작업 A 반환!</text>
+  <text x="547" y="266" text-anchor="middle" class="body" fill="#881337">DB는 아직 PENDING</text>
+
+  <line x1="630" y1="241" x2="658" y2="241" stroke="#e11d48" stroke-width="2" marker-end="url(#jf-arrow-rose)"/>
+
+  <rect x="660" y="198" width="138" height="86" rx="10" fill="#be123c"/>
+  <text x="729" y="228" text-anchor="middle" class="label-w">5회 반복 후</text>
+  <text x="729" y="250" text-anchor="middle" class="mono" fill="#ffe4e6">return null</text>
+  <text x="729" y="270" text-anchor="middle" class="label-w" font-size="10">작업 B 놓침</text>
+
+  <text x="76" y="320" class="body" fill="#9f1239">※ 자기 트랜잭션이 잡은 행 락은 SKIP LOCKED도 건너뛰지 못한다.</text>
+
+  <!-- Right sub-case: FK 23503 -->
+  <rect x="836" y="150" width="388" height="196" rx="12" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="856" y="176" class="card-title" fill="#9f1239">함정 2. 부모 save() 직후 JDBC FK INSERT</text>
+
+  <rect x="856" y="198" width="144" height="86" rx="10" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="928" y="224" text-anchor="middle" class="card-title" fill="#9f1239">① JPA save()</text>
+  <text x="928" y="246" text-anchor="middle" class="mono">jobRuns.save(r)</text>
+  <text x="928" y="266" text-anchor="middle" class="body" fill="#881337">INSERT 지연됨</text>
+
+  <line x1="1000" y1="241" x2="1030" y2="241" stroke="#e11d48" stroke-width="2" marker-end="url(#jf-arrow-rose)"/>
+
+  <rect x="1032" y="198" width="172" height="86" rx="10" fill="#be123c"/>
+  <text x="1118" y="224" text-anchor="middle" class="label-w">② JDBC job_run_step</text>
+  <text x="1118" y="246" text-anchor="middle" class="mono" fill="#ffe4e6">SQLState 23503</text>
+  <text x="1118" y="268" text-anchor="middle" class="label-w" font-size="10">FK 제약 위반 예외</text>
+
+  <text x="856" y="320" class="body" fill="#9f1239">※ DB에 부모 job_run 행이 아직 없어 참조 실패</text>
+
+  <!-- Panel 2: Correct pattern -->
+  <rect x="36" y="392" width="1208" height="278" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <rect x="56" y="408" width="108" height="24" rx="12" fill="#059669"/>
+  <text x="110" y="424" text-anchor="middle" class="badge">정상 패턴</text>
+  <text x="178" y="425" class="zone-title" fill="#065f46">JDBC 실행 직전 em.flush() · saveAndFlush()로 DB 상태를 먼저 맞춘다</text>
+
+  <!-- Left sub-case: Manual flush -->
+  <rect x="56" y="450" width="760" height="196" rx="12" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="76" y="476" class="card-title" fill="#065f46">해법 1. 상태 변경 직후 em.flush() 호출</text>
+
+  <rect x="76" y="498" width="150" height="86" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="151" y="524" text-anchor="middle" class="card-title">① JDBC 조회</text>
+  <text x="151" y="546" text-anchor="middle" class="mono">SKIP LOCKED</text>
+  <text x="151" y="566" text-anchor="middle" class="body">보류 작업 A 반환</text>
+
+  <line x1="226" y1="541" x2="256" y2="541" stroke="#059669" stroke-width="2" marker-end="url(#jf-arrow-emerald)"/>
+
+  <rect x="258" y="498" width="174" height="86" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1.8"/>
+  <text x="345" y="522" text-anchor="middle" class="card-title" fill="#065f46">② JPA + em.flush()</text>
+  <text x="345" y="544" text-anchor="middle" class="mono" fill="#065f46">UPDATE 반영 완료</text>
+  <text x="345" y="566" text-anchor="middle" class="body" fill="#047857">DB도 PAUSED</text>
+
+  <line x1="432" y1="541" x2="462" y2="541" stroke="#059669" stroke-width="2" marker-end="url(#jf-arrow-emerald)"/>
+
+  <rect x="464" y="498" width="166" height="86" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="547" y="524" text-anchor="middle" class="card-title" fill="#065f46">③ JDBC 재조회</text>
+  <text x="547" y="546" text-anchor="middle" class="mono" fill="#065f46">정상 작업 B 반환</text>
+  <text x="547" y="566" text-anchor="middle" class="body" fill="#047857">작업 A 제외됨</text>
+
+  <line x1="630" y1="541" x2="658" y2="541" stroke="#059669" stroke-width="2" marker-end="url(#jf-arrow-emerald)"/>
+
+  <rect x="660" y="498" width="138" height="86" rx="10" fill="#047857"/>
+  <text x="729" y="528" text-anchor="middle" class="label-w">Claim 성공</text>
+  <text x="729" y="550" text-anchor="middle" class="mono" fill="#ecfdf5">IN_PROGRESS</text>
+  <text x="729" y="570" text-anchor="middle" class="label-w" font-size="10">작업 B 반환</text>
+
+  <text x="76" y="620" class="body" fill="#065f46">※ JPQL은 자동 flush되지만 JDBC는 수동으로 경계를 맞춰야 한다.</text>
+
+  <!-- Right sub-case: saveAndFlush -->
+  <rect x="836" y="450" width="388" height="196" rx="12" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="856" y="476" class="card-title" fill="#065f46">해법 2. saveAndFlush()로 부모 먼저 반영</text>
+
+  <rect x="856" y="498" width="144" height="86" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1.6"/>
+  <text x="928" y="522" text-anchor="middle" class="card-title" fill="#065f46">① saveAndFlush()</text>
+  <text x="928" y="544" text-anchor="middle" class="mono" fill="#065f46">INSERT 즉시 실행</text>
+  <text x="928" y="566" text-anchor="middle" class="body" fill="#047857">job_run DB 존재</text>
+
+  <line x1="1000" y1="541" x2="1030" y2="541" stroke="#059669" stroke-width="2" marker-end="url(#jf-arrow-emerald)"/>
+
+  <rect x="1032" y="498" width="172" height="86" rx="10" fill="#047857"/>
+  <text x="1118" y="524" text-anchor="middle" class="label-w">② JDBC job_run_step</text>
+  <text x="1118" y="546" text-anchor="middle" class="mono" fill="#ecfdf5">INSERT 성공</text>
+  <text x="1118" y="568" text-anchor="middle" class="label-w" font-size="10">FK 정합성 유지</text>
+
+  <text x="856" y="620" class="body" fill="#065f46">※ Persistable UUID 엔티티는 INSERT가 지연돼 차이 뚜렷</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="698" class="note">※ JPQL 조회 전에는 Hibernate가 자동 flush하지만, JdbcTemplate 조회·INSERT 직전에는 개발자가 직접 flush() 경계를 지정해야 한다.</text>
+</svg>

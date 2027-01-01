@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="내장 Tomcat(HTTP)과 커스텀 Netty(TCP)의 SmartLifecycle phase 축 및 3단 루프 비교">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .section-title { font: 700 14.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e293b; }
+      .badge-text { font: 700 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .card-title { font: 700 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-sm { font: 400 10.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .mono { font: 600 10.5px 'JetBrains Mono', 'Consolas', monospace; fill: #0f172a; }
+      .mono-sm { font: 600 9.6px 'JetBrains Mono', 'Consolas', monospace; fill: #334155; }
+      .axis-start { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1d4ed8; }
+      .axis-stop { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #be123c; }
+      .col-title-blue { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1e40af; }
+      .col-title-emerald { font: 700 14px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #065f46; }
+      .note { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="718" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">Spring Boot SmartLifecycle phase 축 &amp; 내장 Tomcat vs 커스텀 Netty TCP 비교</text>
+  <text x="36" y="65" class="subtitle">동일한 SmartLifecycle 축 위에서 기동·종료 순서를 대칭으로 맞추고, 내부 루프를 3단 파이프라인(Acceptor → Poller/EventLoop → Worker)으로 대응</text>
+
+  <!-- Section 1: SmartLifecycle phase axis -->
+  <rect x="36" y="88" width="1208" height="252" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="56" y="106" width="154" height="24" rx="12" fill="#2563eb"/>
+  <text x="133" y="122" text-anchor="middle" class="badge-text">PART 1 · phase 대칭 축</text>
+  <text x="224" y="123" class="section-title">DefaultLifecycleProcessor — 작은 phase부터 시작하고, 큰 phase부터 먼저 닫는다</text>
+
+  <!-- Startup direction arrow -->
+  <line x1="88" y1="154" x2="1184" y2="154" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arrow-blue)"/>
+  <rect x="506" y="140" width="268" height="24" rx="12" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2"/>
+  <text x="640" y="156" text-anchor="middle" class="axis-start">기동: finishRefresh() · 작은 값 → 큰 값</text>
+
+  <!-- Phase Cards -->
+  <!-- Card 1: phase 0 -->
+  <rect x="64" y="178" width="256" height="104" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="80" y="190" width="100" height="20" rx="6" fill="#475569"/>
+  <text x="130" y="204" text-anchor="middle" class="badge-text">phase = 0</text>
+  <text x="80" y="232" class="card-title">일반 백그라운드 워커</text>
+  <text x="80" y="252" class="body">기본 컴포넌트 · 스케줄러 등</text>
+  <text x="80" y="269" class="mono-sm">SmartLifecycle 기본값</text>
+
+  <!-- Card 2: MAX - 3072 -->
+  <rect x="352" y="178" width="268" height="104" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+  <rect x="368" y="190" width="164" height="20" rx="6" fill="#d97706"/>
+  <text x="450" y="204" text-anchor="middle" class="badge-text">MAX_VALUE - 3072</text>
+  <text x="368" y="232" class="card-title">내부 통신 서버 (예: gRPC)</text>
+  <text x="368" y="252" class="body">외부 요청 받기 전에 먼저 열고</text>
+  <text x="368" y="269" class="body">종료 시에는 HTTP보다 늦게 닫음</text>
+
+  <!-- Card 3: MAX - 2048 -->
+  <rect x="652" y="178" width="268" height="104" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+  <rect x="668" y="190" width="164" height="20" rx="6" fill="#2563eb"/>
+  <text x="750" y="204" text-anchor="middle" class="badge-text">MAX_VALUE - 2048</text>
+  <text x="668" y="232" class="card-title">WebServerStartStopLifecycle</text>
+  <text x="668" y="252" class="body">내장 Tomcat 시작 · 포트 바인딩</text>
+  <text x="668" y="269" class="mono-sm">addPreviouslyRemovedConnectors()</text>
+
+  <!-- Card 4: MAX - 1024 -->
+  <rect x="952" y="178" width="268" height="104" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.8"/>
+  <rect x="968" y="190" width="164" height="20" rx="6" fill="#059669"/>
+  <text x="1050" y="204" text-anchor="middle" class="badge-text">MAX_VALUE - 1024</text>
+  <text x="968" y="232" class="card-title">Graceful &amp; 커스텀 TCP 서버</text>
+  <text x="968" y="252" class="body">WebServerGracefulShutdownLifecycle</text>
+  <text x="968" y="269" class="body">CustomTcpServer · 종료 시 가장 먼저 닫음</text>
+
+  <!-- Connectors between phase cards -->
+  <line x1="320" y1="230" x2="352" y2="230" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+  <line x1="620" y1="230" x2="652" y2="230" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+  <line x1="920" y1="230" x2="952" y2="230" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+  <!-- Shutdown direction arrow -->
+  <line x1="1192" y1="308" x2="96" y2="308" stroke="#e11d48" stroke-width="2.4" marker-end="url(#arrow-rose)"/>
+  <rect x="498" y="295" width="284" height="24" rx="12" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.2"/>
+  <text x="640" y="311" text-anchor="middle" class="axis-stop">종료: doClose() · 큰 값 → 작은 값 (역순)</text>
+
+  <!-- Section 2: 3-stage pipeline comparison -->
+  <rect x="36" y="362" width="1208" height="320" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="56" y="380" width="166" height="24" rx="12" fill="#059669"/>
+  <text x="139" y="396" text-anchor="middle" class="badge-text">PART 2 · 3단 루프 대응</text>
+  <text x="236" y="397" class="section-title">내장 Tomcat (HTTP) vs 커스텀 Netty (TCP) 런타임 구조 1:1 매핑</text>
+
+  <!-- Column 1: Embedded Tomcat -->
+  <rect x="64" y="420" width="552" height="240" rx="12" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.6"/>
+  <text x="84" y="446" class="col-title-blue">내장 Tomcat (HTTP)</text>
+  <text x="596" y="446" text-anchor="end" class="mono-sm">WebServerStartStopLifecycle</text>
+
+  <!-- Tomcat Stage 1 -->
+  <rect x="84" y="462" width="150" height="122" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="96" y="474" width="66" height="18" rx="9" fill="#2563eb"/>
+  <text x="129" y="487" text-anchor="middle" class="badge-text">① 수락</text>
+  <text x="96" y="512" class="card-title">Acceptor.run()</text>
+  <text x="96" y="532" class="mono-sm">http-nio-Acceptor</text>
+  <text x="96" y="552" class="body-sm">accept()로 연결 수락</text>
+  <text x="96" y="568" class="body-sm">Poller 큐에 등록 (1개)</text>
+
+  <line x1="234" y1="523" x2="262" y2="523" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Tomcat Stage 2 -->
+  <rect x="264" y="462" width="150" height="122" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="276" y="474" width="84" height="18" rx="9" fill="#2563eb"/>
+  <text x="318" y="487" text-anchor="middle" class="badge-text">② I/O 감시</text>
+  <text x="276" y="512" class="card-title">Poller.run()</text>
+  <text x="276" y="532" class="mono-sm">Selector.select()</text>
+  <text x="276" y="552" class="body-sm">OP_READ 이벤트 감시</text>
+  <text x="276" y="568" class="body-sm">Executor에 작업 위임</text>
+
+  <line x1="414" y1="523" x2="442" y2="523" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Tomcat Stage 3 -->
+  <rect x="444" y="462" width="152" height="122" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="456" y="474" width="84" height="18" rx="9" fill="#2563eb"/>
+  <text x="498" y="487" text-anchor="middle" class="badge-text">③ 요청 처리</text>
+  <text x="456" y="512" class="card-title">SocketProcessor</text>
+  <text x="456" y="532" class="mono-sm">VirtualThreadExec</text>
+  <text x="456" y="552" class="body-sm">Http11 → Coyote</text>
+  <text x="456" y="568" class="body-sm">Filter → Dispatcher</text>
+
+  <!-- Tomcat JVM keep-alive bar -->
+  <rect x="84" y="598" width="512" height="44" rx="8" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.2"/>
+  <text x="340" y="617" text-anchor="middle" class="mono">JVM 생존 유지: 별도 논데몬 스레드 (container-0 · server.await())</text>
+  <text x="340" y="633" text-anchor="middle" class="body-sm">① Acceptor · ② Poller · ③ 가상 스레드는 모두 데몬 스레드</text>
+
+  <!-- Middle 1:1 Mapping Badges -->
+  <text x="640" y="527" text-anchor="middle" class="mono" fill="#64748b">1:1</text>
+
+  <!-- Column 2: Custom Netty TCP -->
+  <rect x="664" y="420" width="552" height="240" rx="12" fill="#ecfdf5" stroke="#34d399" stroke-width="1.6"/>
+  <text x="684" y="446" class="col-title-emerald">커스텀 Netty (TCP)</text>
+  <text x="1196" y="446" text-anchor="end" class="mono-sm">CustomTcpServer : SmartLifecycle</text>
+
+  <!-- Netty Stage 1 -->
+  <rect x="684" y="462" width="150" height="122" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+  <rect x="696" y="474" width="66" height="18" rx="9" fill="#059669"/>
+  <text x="729" y="487" text-anchor="middle" class="badge-text">① 수락</text>
+  <text x="696" y="512" class="card-title">acceptor Group</text>
+  <text x="696" y="532" class="mono-sm">EventLoopGroup(1)</text>
+  <text x="696" y="552" class="body-sm">신규 TCP 연결 수락</text>
+  <text x="696" y="568" class="body-sm">eventLoops로 전달</text>
+
+  <line x1="834" y1="523" x2="862" y2="523" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Netty Stage 2 -->
+  <rect x="864" y="462" width="150" height="122" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+  <rect x="876" y="474" width="84" height="18" rx="9" fill="#059669"/>
+  <text x="918" y="487" text-anchor="middle" class="badge-text">② I/O 감시</text>
+  <text x="876" y="512" class="card-title">eventLoops</text>
+  <text x="876" y="532" class="mono-sm">NioIoHandler</text>
+  <text x="876" y="552" class="body-sm">프레임 디코딩·인코딩</text>
+  <text x="876" y="568" class="body-sm">Selector 기반 논블로킹</text>
+
+  <line x1="1014" y1="523" x2="1042" y2="523" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Netty Stage 3 -->
+  <rect x="1044" y="462" width="152" height="122" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+  <rect x="1056" y="474" width="84" height="18" rx="9" fill="#059669"/>
+  <text x="1098" y="487" text-anchor="middle" class="badge-text">③ 요청 처리</text>
+  <text x="1056" y="512" class="card-title">workers 풀</text>
+  <text x="1056" y="532" class="mono-sm">tcp-vt-* (가상)</text>
+  <text x="1056" y="552" class="body-sm">블로킹 I/O (DB 등)</text>
+  <text x="1056" y="568" class="body-sm">비즈니스 핸들러 실행</text>
+
+  <!-- Netty JVM keep-alive bar -->
+  <rect x="684" y="598" width="512" height="44" rx="8" fill="#d1fae5" stroke="#10b981" stroke-width="1.2"/>
+  <text x="940" y="617" text-anchor="middle" class="mono">JVM 생존 유지: EventLoopGroup 스레드가 기본적으로 논데몬 (daemon=false)</text>
+  <text x="940" y="633" text-anchor="middle" class="body-sm">WebApplicationType.NONE 단독 실행 시에도 shutdownGracefully() 전까지 유지</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="704" class="note">참고: Netty 4.2 기준 MultiThreadIoEventLoopGroup + NioIoHandler API 사용 (Netty 4.1은 NioEventLoopGroup)</text>
+</svg>

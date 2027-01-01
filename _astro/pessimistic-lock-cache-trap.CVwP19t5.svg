@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="비관적 락 선락 후조회와 선조회 후 락 1차 캐시 함정 비교 흐름도">
+  <defs>
+    <marker id="pl-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="pl-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="pl-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .zone-title { font: 700 14.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; }
+      .lane-label { font: 700 12px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .card-title { font: 700 12.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11.2px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono { font: 600 10.5px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="718" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">비관적 락(FOR UPDATE) — 선조회 후 락 함정 vs 선락 후조회</text>
+  <text x="36" y="65" class="subtitle">동일한 job_run_id 완료 보고(T1, T2)가 동시에 들어올 때 JPA 1차 캐시(영속성 컨텍스트) 상태 차이 비교</text>
+
+  <!-- Panel 1: Anti-pattern (Read before lock) -->
+  <rect x="36" y="92" width="1208" height="276" rx="14" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="56" y="108" width="110" height="24" rx="12" fill="#e11d48"/>
+  <text x="111" y="124" text-anchor="middle" class="badge">안티패턴</text>
+  <text x="180" y="125" class="zone-title" fill="#9f1239">락 없이 먼저 findById() 조회 → 1차 캐시가 옛 RUNNING 객체를 반환</text>
+
+  <!-- Lane headers Panel 1 -->
+  <rect x="56" y="152" width="76" height="84" rx="10" fill="#be123c"/>
+  <text x="94" y="190" text-anchor="middle" class="lane-label">T1</text>
+  <text x="94" y="208" text-anchor="middle" class="lane-label" font-size="10">(먼저 완료)</text>
+
+  <rect x="56" y="254" width="76" height="94" rx="10" fill="#9f1239"/>
+  <text x="94" y="294" text-anchor="middle" class="lane-label">T2</text>
+  <text x="94" y="312" text-anchor="middle" class="lane-label" font-size="10">(중복 보고)</text>
+
+  <!-- T1 Timeline Panel 1 -->
+  <rect x="156" y="152" width="218" height="84" rx="10" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="265" y="177" text-anchor="middle" class="card-title">① 락 없이 일반 조회</text>
+  <text x="265" y="198" text-anchor="middle" class="mono">jobRuns.findById(id)</text>
+  <text x="265" y="219" text-anchor="middle" class="body" fill="#be123c">1차 캐시에 RUNNING 저장</text>
+
+  <line x1="374" y1="194" x2="404" y2="194" stroke="#e11d48" stroke-width="2" marker-end="url(#pl-arrow-rose)"/>
+
+  <rect x="406" y="152" width="320" height="84" rx="10" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="566" y="177" text-anchor="middle" class="card-title">② 락 획득 후 상태 변경 &amp; 커밋</text>
+  <text x="566" y="198" text-anchor="middle" class="mono">findForUpdate() → SUCCEEDED</text>
+  <text x="566" y="219" text-anchor="middle" class="body">billing_record INSERT + COMMIT (성공)</text>
+
+  <line x1="726" y1="194" x2="756" y2="194" stroke="#e11d48" stroke-width="2" marker-end="url(#pl-arrow-rose)"/>
+
+  <rect x="758" y="152" width="194" height="84" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="855" y="182" text-anchor="middle" class="card-title" fill="#065f46">DB 최종 상태</text>
+  <text x="855" y="205" text-anchor="middle" class="mono" fill="#065f46">status = SUCCEEDED</text>
+  <text x="855" y="223" text-anchor="middle" class="body" fill="#065f46">billing_record = 1건</text>
+
+  <!-- T2 Timeline Panel 1 -->
+  <rect x="156" y="254" width="218" height="94" rx="10" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="265" y="280" text-anchor="middle" class="card-title">① 락 없이 일반 조회</text>
+  <text x="265" y="301" text-anchor="middle" class="mono">jobRuns.findById(id)</text>
+  <text x="265" y="324" text-anchor="middle" class="body" fill="#be123c">1차 캐시에 RUNNING 적재!</text>
+
+  <line x1="374" y1="301" x2="404" y2="301" stroke="#e11d48" stroke-width="2" marker-end="url(#pl-arrow-rose)"/>
+
+  <rect x="406" y="254" width="206" height="94" rx="10" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="5,3"/>
+  <text x="509" y="288" text-anchor="middle" class="card-title" fill="#9f1239">② T1 커밋까지 대기</text>
+  <text x="509" y="311" text-anchor="middle" class="mono" fill="#9f1239">FOR UPDATE 대기 중...</text>
+  <text x="509" y="331" text-anchor="middle" class="body" fill="#881337">(행 락은 잡기 직전)</text>
+
+  <line x1="612" y1="301" x2="642" y2="301" stroke="#e11d48" stroke-width="2" marker-end="url(#pl-arrow-rose)"/>
+
+  <rect x="644" y="254" width="308" height="94" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="2"/>
+  <text x="798" y="278" text-anchor="middle" class="card-title" fill="#9f1239">③ 락 획득해도 옛 객체 반환!</text>
+  <text x="798" y="299" text-anchor="middle" class="mono" fill="#9f1239">findForUpdate() → RUNNING (옛 값)</text>
+  <text x="798" y="321" text-anchor="middle" class="body" fill="#881337">Hibernate가 1차 캐시 객체를 그대로 재사용</text>
+  <text x="798" y="338" text-anchor="middle" class="body" fill="#881337">(DB에서 읽은 SUCCEEDED 무시)</text>
+
+  <line x1="952" y1="301" x2="982" y2="301" stroke="#e11d48" stroke-width="2" marker-end="url(#pl-arrow-rose)"/>
+
+  <rect x="984" y="254" width="236" height="94" rx="10" fill="#be123c" stroke="#9f1239" stroke-width="1.6"/>
+  <text x="1102" y="284" text-anchor="middle" class="lane-label" font-size="13">④ 중복 INSERT 시도</text>
+  <text x="1102" y="307" text-anchor="middle" class="mono" fill="#ffe4e6">SQLState 23505</text>
+  <text x="1102" y="329" text-anchor="middle" class="lane-label" font-size="11">UNIQUE 제약 예외로 실패</text>
+
+  <!-- Panel 2: Correct pattern (Lock first, then read) -->
+  <rect x="36" y="392" width="1208" height="278" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <rect x="56" y="408" width="110" height="24" rx="12" fill="#059669"/>
+  <text x="111" y="424" text-anchor="middle" class="badge">정상 패턴</text>
+  <text x="180" y="425" class="zone-title" fill="#065f46">JDBC 스칼라로 job_id만 조회 → 첫 엔티티 조회부터 FOR UPDATE 락 획득</text>
+
+  <!-- Lane headers Panel 2 -->
+  <rect x="56" y="452" width="76" height="86" rx="10" fill="#047857"/>
+  <text x="94" y="490" text-anchor="middle" class="lane-label">T1</text>
+  <text x="94" y="508" text-anchor="middle" class="lane-label" font-size="10">(먼저 완료)</text>
+
+  <rect x="56" y="556" width="76" height="94" rx="10" fill="#065f46"/>
+  <text x="94" y="596" text-anchor="middle" class="lane-label">T2</text>
+  <text x="94" y="614" text-anchor="middle" class="lane-label" font-size="10">(중복 보고)</text>
+
+  <!-- T1 Timeline Panel 2 -->
+  <rect x="156" y="452" width="230" height="86" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="271" y="478" text-anchor="middle" class="card-title">① JDBC job_id 조회</text>
+  <text x="271" y="499" text-anchor="middle" class="mono">SELECT job_id FROM job_run</text>
+  <text x="271" y="520" text-anchor="middle" class="body" fill="#047857">1차 캐시: 비어 있음 (엔티티 미적재)</text>
+
+  <line x1="386" y1="495" x2="416" y2="495" stroke="#059669" stroke-width="2" marker-end="url(#pl-arrow-emerald)"/>
+
+  <rect x="418" y="452" width="320" height="86" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="578" y="478" text-anchor="middle" class="card-title">② Job → JobRun 순 락 획득 &amp; 처리</text>
+  <text x="578" y="499" text-anchor="middle" class="mono">jobs.findForUpdate → jobRuns.findForUpdate</text>
+  <text x="578" y="520" text-anchor="middle" class="body">SUCCEEDED 변경 + 정산 INSERT + COMMIT</text>
+
+  <line x1="738" y1="495" x2="768" y2="495" stroke="#059669" stroke-width="2" marker-end="url(#pl-arrow-emerald)"/>
+
+  <rect x="770" y="452" width="218" height="86" rx="10" fill="#059669" stroke="#047857" stroke-width="1.4"/>
+  <text x="879" y="483" text-anchor="middle" class="lane-label" font-size="12.5">정상 응답 (최초 1건)</text>
+  <text x="879" y="506" text-anchor="middle" class="mono" fill="#ecfdf5">duplicate = false</text>
+  <text x="879" y="524" text-anchor="middle" class="lane-label" font-size="10.5">billing_record = 1건</text>
+
+  <!-- T2 Timeline Panel 2 -->
+  <rect x="156" y="556" width="230" height="94" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="271" y="582" text-anchor="middle" class="card-title">① JDBC job_id 조회</text>
+  <text x="271" y="603" text-anchor="middle" class="mono">SELECT job_id FROM job_run</text>
+  <text x="271" y="625" text-anchor="middle" class="body" fill="#047857">1차 캐시: 비어 있음 (안전!)</text>
+
+  <line x1="386" y1="603" x2="416" y2="603" stroke="#059669" stroke-width="2" marker-end="url(#pl-arrow-emerald)"/>
+
+  <rect x="418" y="556" width="212" height="94" rx="10" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.4" stroke-dasharray="5,3"/>
+  <text x="524" y="590" text-anchor="middle" class="card-title" fill="#1e3a8a">② T1 커밋까지 대기</text>
+  <text x="524" y="613" text-anchor="middle" class="mono" fill="#1e40af">jobs.findForUpdate 대기</text>
+  <text x="524" y="633" text-anchor="middle" class="body" fill="#1e3a8a">(엔티티 아직 미조회)</text>
+
+  <line x1="630" y1="603" x2="660" y2="603" stroke="#2563eb" stroke-width="2" marker-end="url(#pl-arrow-blue)"/>
+
+  <rect x="662" y="556" width="302" height="94" rx="10" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+  <text x="813" y="582" text-anchor="middle" class="card-title" fill="#065f46">③ 락 획득 후 첫 엔티티 조회</text>
+  <text x="813" y="604" text-anchor="middle" class="mono" fill="#065f46">jobRuns.findForUpdate() → SUCCEEDED</text>
+  <text x="813" y="626" text-anchor="middle" class="body">이미 종료된 상태임을 정확히 판정</text>
+  <text x="813" y="642" text-anchor="middle" class="body" fill="#64748b">(정산 추가 · retryCount 증가 생략)</text>
+
+  <line x1="964" y1="603" x2="994" y2="603" stroke="#059669" stroke-width="2" marker-end="url(#pl-arrow-emerald)"/>
+
+  <rect x="996" y="556" width="224" height="94" rx="10" fill="#047857" stroke="#065f46" stroke-width="1.6"/>
+  <text x="1108" y="588" text-anchor="middle" class="lane-label" font-size="12.5">멱등 정상 응답</text>
+  <text x="1108" y="611" text-anchor="middle" class="mono" fill="#ecfdf5">duplicate = true</text>
+  <text x="1108" y="632" text-anchor="middle" class="lane-label" font-size="10.5">예외 없이 기존 결과 반환</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="698" class="note">※ DB UNIQUE 제약(예: billing_record.job_run_id, job_log(job_run_id, seq))은 앱 버그·우회 경로까지 막는 2차 방어선으로 함께 유지한다.</text>
+</svg>

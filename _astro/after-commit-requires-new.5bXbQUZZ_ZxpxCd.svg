@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="afterCommit 내부 REQUIRED 유실 함정과 REQUIRES_NEW 실패 격리 비교 흐름도">
+  <defs>
+    <marker id="rn-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="rn-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="rn-arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .zone-title { font: 700 14.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; }
+      .card-title { font: 700 12.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono { font: 600 10.2px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge { font: 700 10.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .label-w { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .note { font: 400 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="718" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">afterCommit 뒤 DB 작업 — REQUIRED 저장 유실 vs REQUIRES_NEW 실패 격리</text>
+  <text x="36" y="65" class="subtitle">커밋 직후 스레드에는 기존 트랜잭션 자원이 아직 남아 있으므로 독립 트랜잭션을 명시해야 한다</text>
+
+  <!-- Panel 1: Anti-pattern REQUIRED -->
+  <rect x="36" y="92" width="1208" height="222" rx="14" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="56" y="108" width="108" height="24" rx="12" fill="#e11d48"/>
+  <text x="110" y="124" text-anchor="middle" class="badge">안티패턴</text>
+  <text x="178" y="125" class="zone-title" fill="#9f1239">afterCommit 내부 PROPAGATION_REQUIRED → FOLLOW_UP 작업 미저장(0건)</text>
+
+  <rect x="56" y="156" width="212" height="90" rx="10" fill="#ffffff" stroke="#fda4af" stroke-width="1.4"/>
+  <text x="162" y="186" text-anchor="middle" class="card-title">① 원 작업 TX 커밋</text>
+  <text x="162" y="208" text-anchor="middle" class="mono">status = COMPLETED</text>
+  <text x="162" y="228" text-anchor="middle" class="body">(DB 커밋 완료)</text>
+
+  <line x1="268" y1="201" x2="300" y2="201" stroke="#e11d48" stroke-width="2" marker-end="url(#rn-arrow-rose)"/>
+
+  <rect x="302" y="156" width="234" height="90" rx="10" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="419" y="186" text-anchor="middle" class="card-title" fill="#9f1239">② afterCommit() 진입</text>
+  <text x="419" y="208" text-anchor="middle" class="mono" fill="#9f1239">기존 TX 자원 잔존</text>
+  <text x="419" y="228" text-anchor="middle" class="body" fill="#881337">(스레드에 아직 바인딩됨)</text>
+
+  <line x1="536" y1="201" x2="568" y2="201" stroke="#e11d48" stroke-width="2" marker-end="url(#rn-arrow-rose)"/>
+
+  <rect x="570" y="156" width="290" height="90" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="2"/>
+  <text x="715" y="186" text-anchor="middle" class="card-title" fill="#9f1239">③ requiredTx (REQUIRED) 실행</text>
+  <text x="715" y="208" text-anchor="middle" class="mono" fill="#9f1239">이미 커밋된 TX에 참여</text>
+  <text x="715" y="228" text-anchor="middle" class="body" fill="#881337">FOLLOW_UP INSERT가 커밋되지 않음</text>
+
+  <line x1="860" y1="201" x2="892" y2="201" stroke="#e11d48" stroke-width="2" marker-end="url(#rn-arrow-rose)"/>
+
+  <rect x="894" y="156" width="328" height="90" rx="10" fill="#be123c"/>
+  <text x="1058" y="186" text-anchor="middle" class="label-w">조용한 데이터 유실</text>
+  <text x="1058" y="210" text-anchor="middle" class="mono" fill="#fef08a">followUpJobCount = 0건</text>
+  <text x="1058" y="230" text-anchor="middle" class="label-w" font-size="10">예외도 없이 저장 증발</text>
+
+  <text x="56" y="286" class="body" fill="#9f1239">※ 같은 클래스 @Transactional 메서드 호출도 자기 호출 함정으로 무시되므로 TransactionTemplate을 직접 쓴다.</text>
+
+  <!-- Panel 2: Correct pattern REQUIRES_NEW -->
+  <rect x="36" y="340" width="1208" height="330" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <rect x="56" y="356" width="108" height="24" rx="12" fill="#059669"/>
+  <text x="110" y="372" text-anchor="middle" class="badge">정상 패턴</text>
+  <text x="178" y="373" class="zone-title" fill="#065f46">PROPAGATION_REQUIRES_NEW → 새 커넥션 획득으로 독립 커밋 &amp; 실패 격리</text>
+
+  <!-- Step 1 -->
+  <rect x="56" y="452" width="196" height="98" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="154" y="484" text-anchor="middle" class="card-title">① 원 작업 TX 커밋</text>
+  <text x="154" y="507" text-anchor="middle" class="mono">status = COMPLETED</text>
+  <text x="154" y="528" text-anchor="middle" class="body">(커넥션 #1 아직 점유)</text>
+
+  <line x1="252" y1="501" x2="282" y2="501" stroke="#059669" stroke-width="2" marker-end="url(#rn-arrow-emerald)"/>
+
+  <!-- Step 2 -->
+  <rect x="284" y="452" width="168" height="98" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="368" y="484" text-anchor="middle" class="card-title">② afterCommit()</text>
+  <text x="368" y="507" text-anchor="middle" class="mono">newTx 호출</text>
+  <text x="368" y="528" text-anchor="middle" class="body">runCatching 감싸기</text>
+
+  <line x1="452" y1="501" x2="482" y2="501" stroke="#059669" stroke-width="2" marker-end="url(#rn-arrow-emerald)"/>
+
+  <!-- Step 3 -->
+  <rect x="484" y="440" width="234" height="122" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1.8"/>
+  <text x="601" y="472" text-anchor="middle" class="card-title" fill="#065f46">③ REQUIRES_NEW 시작</text>
+  <text x="601" y="496" text-anchor="middle" class="mono" fill="#065f46">기존 자원 잠시 보류</text>
+  <text x="601" y="518" text-anchor="middle" class="mono" fill="#065f46">커넥션 #2 새로 획득</text>
+  <text x="601" y="541" text-anchor="middle" class="body" fill="#047857">(동시 2커넥션 점유 주의!)</text>
+
+  <!-- Branch arrows -->
+  <path d="M 718 476 L 752 476 L 752 448 L 776 448" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#rn-arrow-emerald)"/>
+  <path d="M 718 526 L 752 526 L 752 562 L 776 562" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#rn-arrow-amber)"/>
+
+  <!-- Success branch -->
+  <rect x="778" y="398" width="444" height="98" rx="10" fill="#047857"/>
+  <rect x="796" y="414" width="84" height="22" rx="11" fill="#10b981"/>
+  <text x="838" y="429" text-anchor="middle" class="badge">성공 시</text>
+  <text x="896" y="430" class="label-w">FOLLOW_UP 작업 독립 커밋</text>
+  <text x="1000" y="458" text-anchor="middle" class="mono" fill="#ecfdf5">원 작업 = COMPLETED (유지)</text>
+  <text x="1000" y="479" text-anchor="middle" class="mono" fill="#ecfdf5">FOLLOW_UP 작업 = 1건 (PENDING)</text>
+
+  <!-- Failure branch -->
+  <rect x="778" y="512" width="444" height="106" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+  <rect x="796" y="528" width="84" height="22" rx="11" fill="#d97706"/>
+  <text x="838" y="543" text-anchor="middle" class="badge">실패 시</text>
+  <text x="896" y="544" class="card-title" fill="#92400e">내부 TX만 롤백 → 실패 메모 기록</text>
+  <text x="1000" y="572" text-anchor="middle" class="mono" fill="#92400e">onFailure → 별도 REQUIRES_NEW 저장</text>
+  <text x="1000" y="595" text-anchor="middle" class="body" fill="#78350f">원 작업 COMPLETED 상태는 그대로 보호됨!</text>
+
+  <text x="56" y="650" class="body" fill="#065f46">※ HikariCP maximum-pool-size가 1이거나 풀이 포화된 상태면 커넥션 #2 대기 때문에 풀 데드락이 발생할 수 있다.</text>
+
+  <!-- Footer Note -->
+  <text x="36" y="698" class="note">※ 트래픽이 큰 경로라면 afterCommit 직접 DB 쓰기 대신 같은 트랜잭션에 이벤트 행을 남기고 별도 워커로 비동기 처리한다.</text>
+</svg>

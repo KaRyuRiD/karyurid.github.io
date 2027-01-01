@@ -1,0 +1,287 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" role="img" aria-label="Spring HTTP 파이프라인 내 Advice 실행 시점과 다중 @RestControllerAdvice 실행 순서 도식">
+  <defs>
+    <marker id="adv-arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="adv-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="adv-arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="adv-arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="adv-arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="adv-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 2; }
+      .title { font: 700 22px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #475569; }
+      .tl-label { font: 700 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .zone-title { font: 700 13.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .card-title { font: 700 12.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .sub-title { font: 700 11.5px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .body { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-sm { font: 400 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .mono { font: 600 10.5px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .mono-sm { font: 600 9.6px 'JetBrains Mono', 'Consolas', monospace; fill: #1e293b; }
+      .badge-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #ffffff; }
+      .warn-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #9f1239; }
+      .ok-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #065f46; }
+      .indigo-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #3730a3; }
+      .blue-text { font: 700 10px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #1d4ed8; }
+      .note { font: 400 11px 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="858" rx="18" class="bg"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="title">HTTP 요청 파이프라인 내 Spring Advice 실행 시점 &amp; 다중 Advice 순서</text>
+  <text x="36" y="65" class="subtitle">MVC *Advice(DispatcherServlet 내부 훅)와 AOP Advice(프록시)의 위치 구분 및 다중 @RestControllerAdvice 정렬 기준</text>
+
+  <!-- Top Timeline Bar -->
+  <rect x="52" y="112" width="1176" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="52" y="112" width="236" height="10" rx="5" fill="#f59e0b"/>
+  <rect x="280" y="112" width="240" height="10" rx="0" fill="#2563eb"/>
+  <rect x="520" y="112" width="240" height="10" rx="0" fill="#4f46e5"/>
+  <rect x="760" y="112" width="240" height="10" rx="0" fill="#059669"/>
+  <rect x="1000" y="112" width="228" height="10" rx="5" fill="#475569"/>
+
+  <rect x="86" y="82" width="168" height="22" rx="11" fill="#d97706"/>
+  <text x="170" y="97" text-anchor="middle" class="tl-label">1. Servlet Filter</text>
+  <circle cx="170" cy="117" r="7.5" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="316" y="82" width="168" height="22" rx="11" fill="#2563eb"/>
+  <text x="400" y="97" text-anchor="middle" class="tl-label">2. DispatcherServlet</text>
+  <circle cx="400" cy="117" r="7.5" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="556" y="82" width="168" height="22" rx="11" fill="#4f46e5"/>
+  <text x="640" y="97" text-anchor="middle" class="tl-label">3. Controller · AOP</text>
+  <circle cx="640" cy="117" r="7.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="796" y="82" width="168" height="22" rx="11" fill="#059669"/>
+  <text x="880" y="97" text-anchor="middle" class="tl-label">4. 응답 · 예외 처리</text>
+  <circle cx="880" cy="117" r="7.5" fill="#059669" stroke="#ffffff" stroke-width="2.5"/>
+
+  <rect x="1030" y="82" width="168" height="22" rx="11" fill="#475569"/>
+  <text x="1114" y="97" text-anchor="middle" class="tl-label">5. Filter finally</text>
+  <circle cx="1114" cy="117" r="7.5" fill="#475569" stroke="#ffffff" stroke-width="2.5"/>
+
+  <!-- Section A: Pipeline 1~5 Zones -->
+  <!-- Zone 1 -->
+  <rect x="36" y="144" width="218" height="316" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.8"/>
+  <text x="145" y="170" text-anchor="middle" class="zone-title">1구간 · Filter 영역</text>
+  <text x="145" y="187" text-anchor="middle" class="body-sm">Tomcat / Servlet Container</text>
+
+  <rect x="52" y="206" width="186" height="58" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="145" y="229" text-anchor="middle" class="card-title">Servlet Filter</text>
+  <text x="145" y="248" text-anchor="middle" class="body-sm">CORS · 인코딩 · MDC traceId</text>
+
+  <rect x="52" y="276" width="186" height="58" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="145" y="299" text-anchor="middle" class="card-title">Spring Security</text>
+  <text x="145" y="318" text-anchor="middle" class="mono-sm">FilterChainProxy</text>
+
+  <rect x="52" y="352" width="186" height="86" rx="8" fill="#ffe4e6" stroke="#f43f5e" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <rect x="74" y="364" width="142" height="20" rx="10" fill="#e11d48"/>
+  <text x="145" y="378" text-anchor="middle" class="badge-text">MVC Advice 불가</text>
+  <text x="145" y="403" text-anchor="middle" class="warn-text">@RestControllerAdvice</text>
+  <text x="145" y="419" text-anchor="middle" class="warn-text">도달 전 영역</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="254" y1="300" x2="274" y2="300" stroke="#d97706" stroke-width="2.2" marker-end="url(#adv-arrow-amber)"/>
+
+  <!-- Zone 2 -->
+  <rect x="276" y="144" width="234" height="316" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="393" y="170" text-anchor="middle" class="zone-title">2구간 · DispatcherServlet</text>
+  <text x="393" y="187" text-anchor="middle" class="body-sm">HandlerMapping → HandlerAdapter</text>
+
+  <rect x="292" y="206" width="202" height="46" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="393" y="226" text-anchor="middle" class="mono-sm">Interceptor.preHandle()</text>
+  <text x="393" y="242" text-anchor="middle" class="body-sm">HandlerMethod 메타데이터 검사</text>
+
+  <rect x="292" y="264" width="202" height="46" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="393" y="284" text-anchor="middle" class="mono-sm">ArgumentResolver</text>
+  <text x="393" y="300" text-anchor="middle" class="body-sm">원시 요청 → 파라미터 값 결정</text>
+
+  <rect x="292" y="322" width="202" height="60" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/>
+  <rect x="323" y="331" width="140" height="18" rx="9" fill="#2563eb"/>
+  <text x="393" y="344" text-anchor="middle" class="badge-text">★ MVC Advice 훅</text>
+  <text x="393" y="364" text-anchor="middle" class="blue-text">RequestBodyAdvice</text>
+  <text x="393" y="376" text-anchor="middle" class="body-sm">역직렬화 전/후 · @Valid</text>
+
+  <rect x="292" y="394" width="202" height="48" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="393" y="414" text-anchor="middle" class="blue-text">@InitBinder · @ModelAttribute</text>
+  <text x="393" y="431" text-anchor="middle" class="body-sm">파라미터 바인딩 단계 실행</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="510" y1="300" x2="530" y2="300" stroke="#2563eb" stroke-width="2.2" marker-end="url(#adv-arrow-blue)"/>
+
+  <!-- Zone 3 -->
+  <rect x="532" y="144" width="218" height="316" rx="14" fill="#eef2ff" stroke="#6366f1" stroke-width="1.8"/>
+  <text x="641" y="170" text-anchor="middle" class="zone-title">3구간 · 실행 · AOP</text>
+  <text x="641" y="187" text-anchor="middle" class="body-sm">IoC Bean / 동적 프록시 경계</text>
+
+  <rect x="548" y="206" width="186" height="50" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+  <text x="641" y="229" text-anchor="middle" class="mono">@RestController</text>
+  <text x="641" y="246" text-anchor="middle" class="body-sm">컨트롤러 메서드 호출</text>
+
+  <line x1="641" y1="256" x2="641" y2="274" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#adv-arrow-indigo)"/>
+
+  <rect x="548" y="276" width="186" height="90" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/>
+  <rect x="571" y="286" width="140" height="18" rx="9" fill="#4f46e5"/>
+  <text x="641" y="299" text-anchor="middle" class="badge-text">★ Spring AOP 프록시</text>
+  <text x="641" y="320" text-anchor="middle" class="indigo-text">@Aspect · @Transactional</text>
+  <text x="641" y="337" text-anchor="middle" class="body-sm">@Before / @Around / @After</text>
+  <text x="641" y="353" text-anchor="middle" class="body-sm">CGLIB / JDK Dynamic Proxy</text>
+
+  <line x1="641" y1="366" x2="641" y2="384" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#adv-arrow-indigo)"/>
+
+  <rect x="548" y="386" width="186" height="56" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+  <text x="641" y="410" text-anchor="middle" class="mono">@Service → @Repository</text>
+  <text x="641" y="428" text-anchor="middle" class="body-sm">비즈니스 로직 · DB 접근</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="750" y1="248" x2="772" y2="248" stroke="#059669" stroke-width="2.2" marker-end="url(#adv-arrow-emerald)"/>
+  <line x1="750" y1="342" x2="772" y2="342" stroke="#e11d48" stroke-width="2.2" marker-end="url(#adv-arrow-rose)"/>
+
+  <!-- Zone 4 -->
+  <rect x="774" y="144" width="286" height="316" rx="14" fill="#ecfdf5" stroke="#10b981" stroke-width="1.8"/>
+  <text x="917" y="170" text-anchor="middle" class="zone-title">4구간 · 응답 · 예외 처리</text>
+  <text x="917" y="187" text-anchor="middle" class="body-sm">DispatcherServlet 내부 훅 마무리</text>
+
+  <!-- Normal path -->
+  <rect x="790" y="202" width="254" height="84" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.6"/>
+  <rect x="802" y="211" width="90" height="18" rx="9" fill="#059669"/>
+  <text x="847" y="224" text-anchor="middle" class="badge-text">정상 경로</text>
+  <text x="970" y="224" text-anchor="middle" class="ok-text">★ ResponseBodyAdvice</text>
+  <text x="917" y="246" text-anchor="middle" class="mono-sm">beforeBodyWrite() → HttpMessageConverter</text>
+  <text x="917" y="264" text-anchor="middle" class="mono-sm">→ Interceptor.postHandle()</text>
+  <text x="917" y="279" text-anchor="middle" class="body-sm">(공통 응답 래핑 · 암호화 · 헤더 보강)</text>
+
+  <!-- Exception path -->
+  <rect x="790" y="298" width="254" height="96" rx="8" fill="#fff1f2" stroke="#e11d48" stroke-width="1.6"/>
+  <rect x="802" y="307" width="90" height="18" rx="9" fill="#e11d48"/>
+  <text x="847" y="320" text-anchor="middle" class="badge-text">예외 경로</text>
+  <text x="970" y="320" text-anchor="middle" class="warn-text">★ @RestControllerAdvice</text>
+  <text x="917" y="341" text-anchor="middle" class="mono-sm">ExceptionHandlerExceptionResolver</text>
+  <text x="917" y="357" text-anchor="middle" class="mono-sm">→ @ExceptionHandler 메서드 실행</text>
+  <text x="917" y="373" text-anchor="middle" class="body-sm">응답 반환 시 ResponseBodyAdvice 경유 가능</text>
+  <text x="917" y="386" text-anchor="middle" class="warn-text">(※ Interceptor.postHandle() 생략)</text>
+
+  <!-- Vertical arrow indicating exception response can pass ResponseBodyAdvice -->
+  <line x1="1032" y1="306" x2="1032" y2="278" stroke="#e11d48" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#adv-arrow-rose)"/>
+
+  <!-- Common join -->
+  <rect x="790" y="406" width="254" height="38" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="917" y="429" text-anchor="middle" class="mono-sm">공통 합류: Interceptor.afterCompletion()</text>
+
+  <!-- Arrow 4 -> 5 -->
+  <line x1="1060" y1="300" x2="1080" y2="300" stroke="#475569" stroke-width="2.2" marker-end="url(#adv-arrow-slate)"/>
+
+  <!-- Zone 5 -->
+  <rect x="1082" y="144" width="162" height="316" rx="14" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+  <text x="1163" y="170" text-anchor="middle" class="zone-title">5구간 · 후처리</text>
+  <text x="1163" y="187" text-anchor="middle" class="body-sm">Filter finally</text>
+
+  <rect x="1096" y="206" width="134" height="78" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="1163" y="232" text-anchor="middle" class="card-title">응답 반환</text>
+  <text x="1163" y="252" text-anchor="middle" class="body-sm">처리 시간 로깅</text>
+  <text x="1163" y="269" text-anchor="middle" class="body-sm">최종 응답 전송</text>
+
+  <rect x="1096" y="298" width="134" height="86" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="1163" y="324" text-anchor="middle" class="card-title">컨텍스트 정리</text>
+  <text x="1163" y="346" text-anchor="middle" class="mono-sm">MDC.remove()</text>
+  <text x="1163" y="364" text-anchor="middle" class="mono-sm">ThreadLocal</text>
+  <text x="1163" y="377" text-anchor="middle" class="mono-sm">.remove()</text>
+
+  <rect x="1096" y="398" width="134" height="46" rx="8" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/>
+  <text x="1163" y="425" text-anchor="middle" class="body-sm">스레드 풀 반환</text>
+
+  <!-- Divider -->
+  <line x1="36" y1="484" x2="1244" y2="484" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="36" y="514" class="title" style="font-size: 18px;">다중 @RestControllerAdvice 실행 순서 — 역할이 다른 경우 vs 같은 역할인 경우</text>
+
+  <!-- Case A Card -->
+  <rect x="36" y="532" width="602" height="278" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
+  <rect x="54" y="550" width="84" height="24" rx="12" fill="#2563eb"/>
+  <text x="96" y="566" text-anchor="middle" class="badge-text">Case A</text>
+  <text x="150" y="567" class="zone-title">역할이 다른 경우 → 경쟁하지 않고 시점대로 실행</text>
+  <text x="54" y="592" class="body">모두 @RestControllerAdvice를 붙여도, 구현 인터페이스·어노테이션에 따라 서로 다른 컴포넌트가 호출함.</text>
+
+  <rect x="56" y="612" width="166" height="94" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <rect x="74" y="624" width="130" height="20" rx="10" fill="#2563eb"/>
+  <text x="139" y="638" text-anchor="middle" class="badge-text">1. RequestBody</text>
+  <text x="139" y="663" text-anchor="middle" class="mono-sm">RequestBodyAdvice</text>
+  <text x="139" y="681" text-anchor="middle" class="body-sm">HandlerAdapter가</text>
+  <text x="139" y="695" text-anchor="middle" class="body-sm">역직렬화 전/후 호출</text>
+
+  <line x1="222" y1="659" x2="248" y2="659" stroke="#2563eb" stroke-width="2" marker-end="url(#adv-arrow-blue)"/>
+
+  <rect x="250" y="612" width="170" height="94" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5"/>
+  <rect x="268" y="624" width="134" height="20" rx="10" fill="#e11d48"/>
+  <text x="335" y="638" text-anchor="middle" class="badge-text">2. 예외 발생 시</text>
+  <text x="335" y="663" text-anchor="middle" class="mono-sm">@ExceptionHandler</text>
+  <text x="335" y="681" text-anchor="middle" class="body-sm">ExceptionResolver가</text>
+  <text x="335" y="695" text-anchor="middle" class="body-sm">예외 처리 시점 호출</text>
+
+  <line x1="420" y1="659" x2="446" y2="659" stroke="#059669" stroke-width="2" marker-end="url(#adv-arrow-emerald)"/>
+
+  <rect x="448" y="612" width="170" height="94" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <rect x="466" y="624" width="134" height="20" rx="10" fill="#059669"/>
+  <text x="533" y="638" text-anchor="middle" class="badge-text">3. 직렬화 직전</text>
+  <text x="533" y="663" text-anchor="middle" class="mono-sm">ResponseBodyAdvice</text>
+  <text x="533" y="681" text-anchor="middle" class="body-sm">정상·예외 응답 반환 시</text>
+  <text x="533" y="695" text-anchor="middle" class="body-sm">beforeBodyWrite() 호출</text>
+
+  <rect x="56" y="724" width="562" height="68" rx="10" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="74" y="747" class="sub-title" fill="#92400e">주의 · 예외 응답의 ResponseBodyAdvice 재경유 가능성</text>
+  <text x="74" y="766" class="body-sm">ResponseBodyAdvice의 basePackages/basePackageClasses에 예외 핸들러 패키지가 포함되면</text>
+  <text x="74" y="781" class="body-sm">예외 응답도 다시 ResponseBodyAdvice를 거침. supports() 조건이나 패키지 범위를 명시해 통제해야 함.</text>
+
+  <!-- Case B Card -->
+  <rect x="656" y="532" width="588" height="278" rx="14" fill="#ffffff" stroke="#4f46e5" stroke-width="1.8"/>
+  <rect x="674" y="550" width="84" height="24" rx="12" fill="#4f46e5"/>
+  <text x="716" y="566" text-anchor="middle" class="badge-text">Case B</text>
+  <text x="770" y="567" class="zone-title">같은 역할이 여러 개인 경우 → @Order로 우선순위 정렬</text>
+  <text x="674" y="592" class="body">동일 종류가 2개 이상이면 Spring이 수집 후 Comparator로 정렬함. 숫자가 낮을수록 먼저 실행됨.</text>
+
+  <rect x="676" y="612" width="166" height="58" rx="8" fill="#eef2ff" stroke="#818cf8" stroke-width="1.4"/>
+  <text x="759" y="636" text-anchor="middle" class="mono-sm">ControllerAdviceBean</text>
+  <text x="759" y="654" text-anchor="middle" class="mono-sm">.findAnnotatedBeans()</text>
+
+  <line x1="842" y1="641" x2="862" y2="641" stroke="#4f46e5" stroke-width="2" marker-end="url(#adv-arrow-indigo)"/>
+
+  <rect x="864" y="612" width="174" height="58" rx="8" fill="#eef2ff" stroke="#818cf8" stroke-width="1.4"/>
+  <text x="951" y="636" text-anchor="middle" class="mono-sm">AnnotationAware</text>
+  <text x="951" y="654" text-anchor="middle" class="mono-sm">OrderComparator</text>
+
+  <line x1="1038" y1="641" x2="1058" y2="641" stroke="#4f46e5" stroke-width="2" marker-end="url(#adv-arrow-indigo)"/>
+
+  <rect x="1060" y="612" width="164" height="58" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="1142" y="636" text-anchor="middle" class="indigo-text">@Order(낮은 숫자)</text>
+  <text x="1142" y="654" text-anchor="middle" class="body-sm">우선순위 높음 (먼저 매칭)</text>
+
+  <!-- Priority ladder -->
+  <rect x="676" y="688" width="266" height="44" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.4"/>
+  <text x="809" y="707" text-anchor="middle" class="ok-text">1순위 · 도메인 전용 핸들러</text>
+  <text x="809" y="723" text-anchor="middle" class="mono-sm">@Order(HIGHEST_PRECEDENCE)</text>
+
+  <line x1="942" y1="710" x2="962" y2="710" stroke="#475569" stroke-width="1.8" marker-end="url(#adv-arrow-slate)"/>
+
+  <rect x="964" y="688" width="260" height="44" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.4"/>
+  <text x="1094" y="707" text-anchor="middle" class="card-title" style="font-size: 11px;">후순위 · 전역 폴백(Exception)</text>
+  <text x="1094" y="723" text-anchor="middle" class="mono-sm">@Order(LOWEST_PRECEDENCE)</text>
+
+  <rect x="676" y="746" width="548" height="46" rx="10" fill="#ffe4e6" stroke="#f43f5e" stroke-width="1.4"/>
+  <text x="694" y="767" class="warn-text">@Order 미지정 시 주의: 모두 기본값(Ordered.LOWEST_PRECEDENCE)이 되어 실행 순서 미보장</text>
+  <text x="694" y="782" class="body-sm">도메인 예외와 전역 폴백(Exception.class)을 별도 클래스로 나눈다면 @Order를 반드시 명시할 것.</text>
+
+  <!-- Footer -->
+  <text x="36" y="838" class="note">※ Spring MVC *Advice는 동적 프록시(Spring AOP)가 아니므로 Filter(Spring Security 포함)·@Scheduled·@Async 영역에는 적용되지 않음.</text>
+</svg>
